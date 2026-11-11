@@ -1,0 +1,539 @@
+--!strict
+-- Vault money mountain: a 3D grid of slots built from ReplicatedStorage.Assets.MoneyBundle / GoldBar.
+-- Each slot holds a $ value: banknote bundles are worth LoopConfig.BundleValue; gold bars (LoopConfig.Gold)
+-- fill a seeded share of the slots, more likely deeper inside, and are worth Gold.Value.
+-- Vault money == sum of the values of the slots still present.
+-- Shape: a soft bell, height(r) = Height * exp(-(r / Spread)^2) cut at Radius; Spread is solved so the
+-- mountain holds exactly Mountain.TotalBundles slots.
+-- Placement is messy on purpose: random yaw, a lean that follows the slope, random tilt and offsets.
+-- Only slots near the surface (exposed, or directly under/next to an exposed one) get a MeshPart, so
+-- the pile looks solid without gaps while most of it stays virtual. Removing a slot reveals more.
+-- A slot is grabbable when it is exposed and taking it leaves nothing above without support.
+-- Parts ("Bundle" / "GoldBar") carry attributes Slot (id) and Grabbable (bool) for clients.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LoopConfig = require(ReplicatedStorage.Shared.LoopConfig)
+local LoopState = require(script.Parent.LoopState)
+
+local VaultSystem = {}
+
+local M = LoopConfig.Mountain
+local VALUE = LoopConfig.BundleValue
+local G = LoopConfig.Gold
+
+-- Slot data, indexed by slot id.
+local slotCFrame: { CFrame } = {}
+local slotValue: { number } = {}
+local slotGold: { boolean } = {}
+local slotDepth: { number } = {}
+local present: { boolean } = {}
+local parts: { [number]: BasePart } = {}
+local above: { { number } } = {}
+local below: { { number } } = {}
+local side: { { number } } = {}
+local slotCount = 0
+local presentCount = 0
+local removedStack: { number } = {} -- grabbed slots, most recent last (used to restore money)
+
+local template: BasePart
+local goldTemplate: BasePart
+local mountainFolder: Folder
+local lastGrab: { [Player]: number } = {}
+
+type Layer = { CellX: number, CellZ: number, Offset: number, Map: { [number]: number }, Y: number }
+
+local function key(i: number, j: number): number
+	return (i + 1000) * 4000 + (j + 1000)
+end
+
+local function isExposed(id: number): boolean
+	if not present[id] then
+		return false
+	end
+	local ups = above[id]
+	if #ups == 0 or #side[id] < 4 then
+		return true
+	end
+	for _, a in ups do
+		if not present[a] then
+			return true
+		end
+	end
+	for _, s in side[id] do
+		if not present[s] then
+			return true
+		end
+	end
+	return false
+end
+
+-- Exposed, or right under / beside an exposed slot: drawn so the messy surface shows no holes.
+local function isVisible(id: number): boolean
+	if not present[id] then
+		return false
+	end
+	if isExposed(id) then
+		return true
+	end
+	for _, n in above[id] do
+		if isExposed(n) then
+			return true
+		end
+	end
+	for _, n in side[id] do
+		if isExposed(n) then
+			return true
+		end
+	end
+	return false
+end
+
+local function isGrabbable(id: number): boolean
+	if not isExposed(id) then
+		return false
+	end
+	for _, a in above[id] do
+		if present[a] then
+			-- taking this slot must leave every slot above it with some support (nothing floats)
+			local support = 0
+			for _, b in below[a] do
+				if b ~= id and present[b] then
+					support += 1
+				end
+			end
+			if support == 0 then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+local function refresh(id: number)
+	local visible = isVisible(id)
+	local part = parts[id]
+	if visible and not part then
+		local newPart = (if slotGold[id] then goldTemplate else template):Clone()
+		newPart.Name = if slotGold[id] then "GoldBar" else "Bundle"
+		newPart.CFrame = slotCFrame[id]
+		newPart:SetAttribute("Slot", id)
+		newPart:SetAttribute("Grabbable", isGrabbable(id))
+		newPart.Parent = mountainFolder
+		parts[id] = newPart
+	elseif not visible and part then
+		part:Destroy()
+		parts[id] = nil
+	elseif part then
+		part:SetAttribute("Grabbable", isGrabbable(id))
+	end
+end
+
+-- Visibility reaches two steps and grabbability depends on shared supports, so refresh a 2-step
+-- neighbourhood of a changed slot.
+local function refreshAround(id: number)
+	local seen: { [number]: boolean } = { [id] = true }
+	local ring = { id }
+	for _ = 1, 2 do
+		local nextRing = {}
+		for _, n in ring do
+			for _, list in { above[n], below[n], side[n] } do
+				for _, m in list do
+					if not seen[m] then
+						seen[m] = true
+						table.insert(nextRing, m)
+					end
+				end
+			end
+		end
+		ring = nextRing
+	end
+	for n in seen do
+		refresh(n)
+	end
+end
+
+type Candidate = { K: number, I: number, J: number, X: number, Z: number, R: number }
+
+local function layerGrid(k: number, size: Vector3): (number, number, number)
+	local rotated = k % 2 == 1
+	local cellX = if rotated then size.Z else size.X
+	local cellZ = if rotated then size.X else size.Z
+	local offset = if k % 4 >= 2 then 0.5 else 0
+	return cellX, cellZ, offset
+end
+
+-- Radius of the bell at height y for a given spread (0 above the peak).
+local function radiusAt(y: number, spread: number): number
+	if y >= M.Height then
+		return 0
+	end
+	return math.min(M.Radius, spread * math.sqrt(math.log(M.Height / y)))
+end
+
+local function collectCandidates(spread: number, size: Vector3, list: { Candidate }?): number
+	local count = 0
+	local layerCount = math.floor(M.Height / M.LayerHeight)
+	for k = 0, layerCount - 1 do
+		local radius = radiusAt((k + 0.5) * M.LayerHeight, spread)
+		if radius > 0 then
+			local cellX, cellZ, offset = layerGrid(k, size)
+			local ni = math.ceil(radius / cellX) + 1
+			local nj = math.ceil(radius / cellZ) + 1
+			for i = -ni, ni do
+				for j = -nj, nj do
+					local x = (i + offset) * cellX
+					local z = (j + offset) * cellZ
+					local r = math.sqrt(x * x + z * z)
+					if r <= radius then
+						count += 1
+						if list then
+							table.insert(list, { K = k, I = i, J = j, X = x, Z = z, R = r })
+						end
+					end
+				end
+			end
+		end
+	end
+	return count
+end
+
+local function solveSpread(size: Vector3): number
+	local lo, hi = 1, M.Radius * 4
+	for _ = 1, 40 do
+		local mid = (lo + hi) / 2
+		if collectCandidates(mid, size, nil) >= M.TotalBundles then
+			hi = mid
+		else
+			lo = mid
+		end
+	end
+	return hi
+end
+
+local function buildSlots(origin: Vector3)
+	local rng = Random.new(M.Seed)
+	local size = template.Size
+	local spread = solveSpread(size)
+	local candidates: { Candidate } = {}
+	collectCandidates(spread, size, candidates)
+
+	-- trim any excess from the very top so the count is exact
+	local excess = #candidates - M.TotalBundles
+	if excess > 0 then
+		local order = table.clone(candidates)
+		table.sort(order, function(a, b)
+			if a.K ~= b.K then
+				return a.K > b.K
+			end
+			return a.R > b.R
+		end)
+		local drop: { [Candidate]: boolean } = {}
+		for n = 1, excess do
+			drop[order[n]] = true
+		end
+		local kept = {}
+		for _, c in candidates do
+			if not drop[c] then
+				table.insert(kept, c)
+			end
+		end
+		candidates = kept
+	end
+
+	local layers: { [number]: Layer } = {}
+	for _, c in candidates do
+		local layer = layers[c.K]
+		if not layer then
+			local cellX, cellZ, offset = layerGrid(c.K, size)
+			layer = { CellX = cellX, CellZ = cellZ, Offset = offset, Map = {}, Y = origin.Y + (c.K + 0.5) * M.LayerHeight }
+			layers[c.K] = layer
+		end
+		slotCount += 1
+		local id = slotCount
+		layer.Map[key(c.I, c.J)] = id
+
+		-- messy placement: lean with the bell's slope, random yaw, tilt and offsets
+		local h = M.Height * math.exp(-(c.R / spread) ^ 2)
+		local slope = math.atan(2 * c.R / (spread * spread) * h) * M.SlopeTilt
+		local lean = CFrame.new()
+		if c.R > 0.01 then
+			local tangent = Vector3.new(c.Z / c.R, 0, -c.X / c.R)
+			lean = CFrame.fromAxisAngle(tangent, slope)
+		end
+		local tilt = math.rad(M.TiltJitter)
+		local pos = Vector3.new(
+			origin.X + c.X + rng:NextNumber(-M.PosJitter, M.PosJitter),
+			layer.Y + rng:NextNumber(-M.LiftJitter, M.LiftJitter),
+			origin.Z + c.Z + rng:NextNumber(-M.PosJitter, M.PosJitter)
+		)
+		slotCFrame[id] = CFrame.new(pos)
+			* lean
+			* CFrame.Angles(rng:NextNumber(-tilt, tilt), rng:NextNumber(0, math.pi * 2), rng:NextNumber(-tilt, tilt))
+		present[id] = true
+		slotDepth[id] = math.max(0, h - (c.K + 0.5) * M.LayerHeight) / M.Height
+		above[id] = {}
+		below[id] = {}
+		side[id] = {}
+	end
+
+	-- neighbours (grid adjacency, independent of the messy visual placement)
+	local eps = 0.05
+	for k, layer in layers do
+		local upper = layers[k + 1]
+		for packed, id in layer.Map do
+			local i = packed // 4000 - 1000
+			local j = packed % 4000 - 1000
+			for _, d in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } do
+				local n = layer.Map[key(i + d[1], j + d[2])]
+				if n then
+					table.insert(side[id], n)
+				end
+			end
+			if upper then
+				local x = (i + layer.Offset) * layer.CellX
+				local z = (j + layer.Offset) * layer.CellZ
+				local i0 = math.floor((x - layer.CellX / 2) / upper.CellX - upper.Offset - 0.5)
+				local i1 = math.ceil((x + layer.CellX / 2) / upper.CellX - upper.Offset + 0.5)
+				local j0 = math.floor((z - layer.CellZ / 2) / upper.CellZ - upper.Offset - 0.5)
+				local j1 = math.ceil((z + layer.CellZ / 2) / upper.CellZ - upper.Offset + 0.5)
+				for ui = i0, i1 do
+					for uj = j0, j1 do
+						local u = upper.Map[key(ui, uj)]
+						if u then
+							local ux = (ui + upper.Offset) * upper.CellX
+							local uz = (uj + upper.Offset) * upper.CellZ
+							if math.abs(ux - x) < (upper.CellX + layer.CellX) / 2 - eps
+								and math.abs(uz - z) < (upper.CellZ + layer.CellZ) / 2 - eps
+							then
+								table.insert(above[id], u)
+								table.insert(below[u], id)
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- gold: exact seeded count, weighted towards deeper slots (weighted sampling without replacement)
+	local goldCount = math.floor(slotCount * G.Share + 0.5)
+	local goldRng = Random.new(M.Seed + 7)
+	local keys = table.create(slotCount)
+	for id = 1, slotCount do
+		slotValue[id] = VALUE
+		slotGold[id] = false
+		local weight = 1 + G.DepthBias * slotDepth[id]
+		keys[id] = { Id = id, Key = goldRng:NextNumber() ^ (1 / weight) }
+	end
+	table.sort(keys, function(a, b)
+		return a.Key > b.Key
+	end)
+	for n = 1, goldCount do
+		local id = keys[n].Id
+		slotGold[id] = true
+		slotValue[id] = G.Value
+	end
+	presentCount = slotCount
+end
+
+-- Builds the mountain and returns the total money it represents.
+function VaultSystem.Init(casino: Folder): number
+	local vaultFolder = casino:WaitForChild("Vault")
+	local floor = vaultFolder:WaitForChild("VaultFloor") :: BasePart
+	local center = floor:WaitForChild("MountainCenter") :: Attachment
+	local assets = ReplicatedStorage:WaitForChild("Assets")
+	template = assets:WaitForChild("MoneyBundle") :: BasePart
+	goldTemplate = assets:WaitForChild("GoldBar") :: BasePart
+
+	if LoopConfig.MachineCapacity % VALUE ~= 0 then
+		warn("[VaultSystem] MachineCapacity should be a multiple of BundleValue")
+	end
+	for _, level in LoopConfig.BagLevels do
+		if level.Capacity % VALUE ~= 0 then
+			warn("[VaultSystem] bag capacities should be multiples of BundleValue")
+		end
+	end
+
+	local folder = Instance.new("Folder")
+	folder.Name = "Mountain"
+	folder.Parent = vaultFolder
+	mountainFolder = folder
+
+	local origin = center.WorldPosition + Vector3.new(0, floor.Size.Y / 2 - center.Position.Y, 0)
+	buildSlots(origin)
+	local built = 0
+	for id = 1, slotCount do
+		if isVisible(id) then
+			refresh(id)
+			built += 1
+			if built % 400 == 0 then
+				task.wait()
+			end
+		end
+	end
+	local total = 0
+	for id = 1, slotCount do
+		total += slotValue[id]
+	end
+	return total
+end
+
+function VaultSystem.GetMountainFolder(): Folder
+	return mountainFolder
+end
+
+-- Nearest grabbable, in-reach slots to `startId` (inclusive) that fit in `budget` (free bag money),
+-- walking the neighbour graph. The start slot may already be gone (another player was faster): its
+-- neighbours are used instead. `eye` is the player's head position.
+local function collectBundles(startId: number, count: number, eye: Vector3, budget: number): { number }
+	local result: { number } = {}
+	local queue = { startId }
+	local seen: { [number]: boolean } = { [startId] = true }
+	local head = 1
+	while head <= #queue and #result < count and head <= 300 do
+		local id = queue[head]
+		head += 1
+		if parts[id] and isGrabbable(id) and slotValue[id] <= budget
+			and (slotCFrame[id].Position - eye).Magnitude <= LoopConfig.GrabRange + 2
+		then
+			table.insert(result, id)
+			budget -= slotValue[id]
+		end
+		for _, list in { side[id], above[id], below[id] } do
+			for _, n in list do
+				if not seen[n] then
+					seen[n] = true
+					table.insert(queue, n)
+				end
+			end
+		end
+	end
+	return result
+end
+
+local function removeSlot(id: number)
+	present[id] = false
+	presentCount -= 1
+	table.insert(removedStack, id)
+	refreshAround(id)
+end
+
+-- Validated grab request from a client. Returns the taken CFrames and their kinds ("Cash" / "Gold").
+function VaultSystem.Grab(player: Player, slotId: unknown): ({ CFrame }?, { string }?)
+	if LoopState.IsCompleted() then
+		return nil
+	end
+	if typeof(slotId) ~= "number" or slotId ~= slotId or slotId % 1 ~= 0 or slotId < 1 or slotId > slotCount then
+		return nil
+	end
+	local now = os.clock()
+	if now - (lastGrab[player] or 0) < LoopConfig.GrabCooldown then
+		return nil
+	end
+	local data = LoopState.GetPlayer(player)
+	local character = player.Character
+	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
+	local humanoid = if character then character:FindFirstChildOfClass("Humanoid") else nil
+	if not data or not character or not root or not root:IsA("BasePart") or not humanoid or humanoid.Health <= 0 then
+		return nil
+	end
+	local id = slotId :: number
+	-- reach is measured from the head (first-person eye point), with a little latency tolerance
+	local head = character:FindFirstChild("Head")
+	local eye = if head and head:IsA("BasePart") then head.Position else root.Position
+	-- the aimed slot must be in reach; the slots actually taken are the nearest grabbable ones to it
+	if (eye - slotCFrame[id].Position).Magnitude > LoopConfig.GrabRange + 2 then
+		return nil
+	end
+	lastGrab[player] = now
+
+	local free = LoopState.GetBagCapacity(player) - data.Bag
+	if free < VALUE then
+		LoopState.Notify(player, "Bag full: take it to a burn machine")
+		return nil
+	end
+	local perGrab = player:GetAttribute("GrabBundles")
+	local count = if typeof(perGrab) == "number" then perGrab else LoopConfig.GrabBundles
+	local taken: { CFrame } = {}
+	local kinds: { string } = {}
+	local money = 0
+	for _, n in collectBundles(id, count, eye, free) do
+		taken[#taken + 1] = slotCFrame[n]
+		kinds[#kinds + 1] = if slotGold[n] then "Gold" else "Cash"
+		money += slotValue[n]
+		removeSlot(n)
+	end
+	if #taken == 0 then
+		LoopState.Notify(player, "Bag full: take it to a burn machine")
+		return nil
+	end
+	LoopState.TakeFromVault(player, money)
+	if LoopState.GetVault() <= 0 then
+		LoopState.Notify(player, "The vault is empty")
+	end
+	return taken, kinds
+end
+
+-- Puts `amount` money back on the mountain (most recently grabbed slots first), e.g. when a player
+-- leaves with a full bag. Slots worth more than what is left to restore are skipped.
+function VaultSystem.Restore(amount: number)
+	local remaining = amount
+	local index = #removedStack
+	while remaining > 0 and index >= 1 do
+		local id = removedStack[index]
+		if slotValue[id] <= remaining then
+			table.remove(removedStack, index)
+			present[id] = true
+			presentCount += 1
+			remaining -= slotValue[id]
+			refreshAround(id)
+		end
+		index -= 1
+	end
+	if remaining > 0 then
+		warn(string.format("[VaultSystem] could not put $%d back on the mountain (no matching grabbed slots)", remaining))
+	end
+end
+
+function VaultSystem.RemovePlayer(player: Player)
+	lastGrab[player] = nil
+end
+
+-- Debug/test helper.
+function VaultSystem.Stats(): { [string]: number }
+	local instantiated, grabbable, goldParts = 0, 0, 0
+	for id, part in parts do
+		instantiated += 1
+		if isGrabbable(id) then
+			grabbable += 1
+		end
+		if slotGold[id] then
+			goldParts += 1
+		end
+	end
+	local gold, goldPresent, value = 0, 0, 0
+	for id = 1, slotCount do
+		if slotGold[id] then
+			gold += 1
+			if present[id] then
+				goldPresent += 1
+			end
+		end
+		if present[id] then
+			value += slotValue[id]
+		end
+	end
+	return {
+		Slots = slotCount,
+		Present = presentCount,
+		Parts = instantiated,
+		Grabbable = grabbable,
+		Gold = gold,
+		GoldPresent = goldPresent,
+		GoldParts = goldParts,
+		PresentValue = value,
+	}
+end
+
+return VaultSystem
