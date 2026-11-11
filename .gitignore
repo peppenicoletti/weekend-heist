@@ -1,0 +1,49 @@
+# Secrets and credentials (never commit)
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+secrets/
+*api-key*
+*apikey*
+*.cookie
+.ROBLOSECURITY*
+
+# Studio lock files and autosaves (milestone place snapshots in places/snapshots/ ARE committed, via LFS)
+*.rbxl.lock
+*.rbxlx.lock
+*_AutoRecovery*
+
+# Blender autosaves and backups (.blend1, .blend2, ...)
+*.blend[0-9]
+*.blend[0-9][0-9]
+*.blend@
+
+# Review renders and scratch output (regenerable)
+review/
+renders/
+tmp/
+scratch/
+
+# Rojo / Wally / tooling (if added later)
+Packages/
+ServerPackages/
+DevPackages/
+sourcemap.json
+globalTypes.d.luau
+out/
+
+# Python and caches
+__pycache__/
+*.pyc
+.cache/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.bak
+*.tmp
