@@ -2,6 +2,7 @@
 -- Vault money mountain: a 3D grid of slots built from ReplicatedStorage.Assets.MoneyBundle / GoldBar.
 -- Each slot holds a $ value: banknote bundles are worth LoopConfig.BundleValue; gold bars (LoopConfig.Gold)
 -- fill a seeded share of the slots, more likely deeper inside, and are worth Gold.Value.
+-- Diamonds (LoopConfig.Diamond) work the same way: rarer, deeper, worth Diamond.Value (part "Diamond").
 -- Vault money == sum of the values of the slots still present.
 -- Shape: a soft bell, height(r) = Height * exp(-(r / Spread)^2) cut at Radius; Spread is solved so the
 -- mountain holds exactly Mountain.TotalBundles slots.
@@ -21,11 +22,13 @@ local VaultSystem = {}
 local M = LoopConfig.Mountain
 local VALUE = LoopConfig.BundleValue
 local G = LoopConfig.Gold
+local DIA = LoopConfig.Diamond
 
 -- Slot data, indexed by slot id.
 local slotCFrame: { CFrame } = {}
 local slotValue: { number } = {}
 local slotGold: { boolean } = {}
+local slotDiamond: { boolean } = {}
 local slotDepth: { number } = {}
 local present: { boolean } = {}
 local parts: { [number]: BasePart } = {}
@@ -38,6 +41,7 @@ local removedStack: { number } = {} -- grabbed slots, most recent last (used to 
 
 local template: BasePart
 local goldTemplate: BasePart
+local diamondTemplate: BasePart
 local mountainFolder: Folder
 local lastGrab: { [Player]: number } = {}
 
@@ -114,8 +118,8 @@ local function refresh(id: number)
 	local visible = isVisible(id)
 	local part = parts[id]
 	if visible and not part then
-		local newPart = (if slotGold[id] then goldTemplate else template):Clone()
-		newPart.Name = if slotGold[id] then "GoldBar" else "Bundle"
+		local newPart = (if slotDiamond[id] then diamondTemplate elseif slotGold[id] then goldTemplate else template):Clone()
+		newPart.Name = if slotDiamond[id] then "Diamond" elseif slotGold[id] then "GoldBar" else "Bundle"
 		newPart.CFrame = slotCFrame[id]
 		newPart:SetAttribute("Slot", id)
 		newPart:SetAttribute("Grabbable", isGrabbable(id))
@@ -317,23 +321,36 @@ local function buildSlots(origin: Vector3)
 	end
 
 	-- gold: exact seeded count, weighted towards deeper slots (weighted sampling without replacement)
-	local goldCount = math.floor(slotCount * G.Share + 0.5)
-	local goldRng = Random.new(M.Seed + 7)
-	local keys = table.create(slotCount)
 	for id = 1, slotCount do
 		slotValue[id] = VALUE
 		slotGold[id] = false
-		local weight = 1 + G.DepthBias * slotDepth[id]
-		keys[id] = { Id = id, Key = goldRng:NextNumber() ^ (1 / weight) }
+		slotDiamond[id] = false
 	end
-	table.sort(keys, function(a, b)
-		return a.Key > b.Key
+	-- weighted sampling without replacement (Efraimidis-Spirakis), seeded; skips already-taken slots
+	local function pick(count: number, depthBias: number, seed: number, mark: (number) -> ())
+		local rng = Random.new(seed)
+		local keys = table.create(slotCount)
+		for id = 1, slotCount do
+			if not slotGold[id] and not slotDiamond[id] then
+				local weight = 1 + depthBias * slotDepth[id]
+				table.insert(keys, { Id = id, Key = rng:NextNumber() ^ (1 / weight) })
+			end
+		end
+		table.sort(keys, function(a, b)
+			return a.Key > b.Key
+		end)
+		for n = 1, math.min(count, #keys) do
+			mark(keys[n].Id)
+		end
+	end
+	pick(math.floor(slotCount * DIA.Share + 0.5), DIA.DepthBias, M.Seed + 11, function(id)
+		slotDiamond[id] = true
+		slotValue[id] = DIA.Value
 	end)
-	for n = 1, goldCount do
-		local id = keys[n].Id
+	pick(math.floor(slotCount * G.Share + 0.5), G.DepthBias, M.Seed + 7, function(id)
 		slotGold[id] = true
 		slotValue[id] = G.Value
-	end
+	end)
 	presentCount = slotCount
 end
 
@@ -345,6 +362,7 @@ function VaultSystem.Init(casino: Folder): number
 	local assets = ReplicatedStorage:WaitForChild("Assets")
 	template = assets:WaitForChild("MoneyBundle") :: BasePart
 	goldTemplate = assets:WaitForChild("GoldBar") :: BasePart
+	diamondTemplate = assets:WaitForChild("Diamond") :: BasePart
 
 	if LoopConfig.MachineCapacity % VALUE ~= 0 then
 		warn("[VaultSystem] MachineCapacity should be a multiple of BundleValue")
@@ -419,7 +437,7 @@ local function removeSlot(id: number)
 	refreshAround(id)
 end
 
--- Validated grab request from a client. Returns the taken CFrames and their kinds ("Cash" / "Gold").
+-- Validated grab request from a client. Returns the taken CFrames and their kinds ("Cash" / "Gold" / "Diamond").
 function VaultSystem.Grab(player: Player, slotId: unknown): ({ CFrame }?, { string }?)
 	if LoopState.IsCompleted() then
 		return nil
@@ -460,7 +478,7 @@ function VaultSystem.Grab(player: Player, slotId: unknown): ({ CFrame }?, { stri
 	local money = 0
 	for _, n in collectBundles(id, count, eye, free) do
 		taken[#taken + 1] = slotCFrame[n]
-		kinds[#kinds + 1] = if slotGold[n] then "Gold" else "Cash"
+		kinds[#kinds + 1] = if slotDiamond[n] then "Diamond" elseif slotGold[n] then "Gold" else "Cash"
 		money += slotValue[n]
 		removeSlot(n)
 	end
@@ -512,8 +530,16 @@ function VaultSystem.Stats(): { [string]: number }
 			goldParts += 1
 		end
 	end
-	local gold, goldPresent, value = 0, 0, 0
+	local gold, goldPresent, value, diamonds, diamondParts = 0, 0, 0, 0, 0
+	for id in parts do
+		if slotDiamond[id] then
+			diamondParts += 1
+		end
+	end
 	for id = 1, slotCount do
+		if slotDiamond[id] then
+			diamonds += 1
+		end
 		if slotGold[id] then
 			gold += 1
 			if present[id] then
@@ -533,6 +559,8 @@ function VaultSystem.Stats(): { [string]: number }
 		GoldPresent = goldPresent,
 		GoldParts = goldParts,
 		PresentValue = value,
+		Diamonds = diamonds,
+		DiamondParts = diamondParts,
 	}
 end
 

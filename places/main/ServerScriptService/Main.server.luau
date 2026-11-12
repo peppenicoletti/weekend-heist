@@ -29,6 +29,9 @@ grabRemote.Parent = remotes
 local grabFx = Instance.new("RemoteEvent")
 grabFx.Name = "GrabFx"
 grabFx.Parent = remotes
+local buyUpgrade = Instance.new("RemoteEvent") -- client -> server: the Upgrade window's buy button (arg: upgrade id)
+buyUpgrade.Name = "BuyUpgrade"
+buyUpgrade.Parent = remotes
 
 LoopState.Init(VaultSystem.Init(casino))
 MachineSystem.Init(casino)
@@ -48,15 +51,11 @@ end
 
 local cooldowns: { [string]: number } = {
 	Deposit = 0.3,
-	UpgradeBag = 0.3,
 }
 
 local handlers: { [string]: (Player, ProximityPrompt) -> () } = {
 	Deposit = function(player, prompt)
 		MachineSystem.Deposit(player, prompt)
-	end,
-	UpgradeBag = function(player)
-		UpgradeSystem.UpgradeBag(player)
 	end,
 }
 
@@ -110,6 +109,28 @@ end)
 
 Players.PlayerRemoving:Connect(function(player)
 	lastUse[player] = nil
+end)
+
+-- Upgrade purchases come from the stud Upgrade window (the kiosk prompt only opens it, client side).
+-- The server validates everything: id, cooldown, tokens (inside UpgradeSystem).
+local UPGRADES: { [string]: (Player) -> () } = {
+	Bag = UpgradeSystem.UpgradeBag,
+}
+local lastBuy: { [Player]: number } = {}
+buyUpgrade.OnServerEvent:Connect(function(player: Player, upgradeId: unknown)
+	if typeof(upgradeId) ~= "string" then
+		return
+	end
+	local buy = UPGRADES[upgradeId]
+	local now = os.clock()
+	if not buy or now - (lastBuy[player] or 0) < 0.3 then
+		return
+	end
+	lastBuy[player] = now
+	buy(player)
+end)
+Players.PlayerRemoving:Connect(function(player)
+	lastBuy[player] = nil
 end)
 
 grabRemote.OnServerEvent:Connect(function(player: Player, slotId: unknown)

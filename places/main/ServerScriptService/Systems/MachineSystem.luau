@@ -63,6 +63,7 @@ function MachineSystem.Init(casino: Folder)
 				LabelTimer = 0,
 			}
 			machines[model] = machine
+			model:SetAttribute("Burning", false) -- read by clients for machine sounds (Agent A)
 			refreshLabel(machine)
 		end
 	end
@@ -91,6 +92,7 @@ function MachineSystem.Deposit(player: Player, prompt: ProximityPrompt)
 	if moved > 0 then
 		table.insert(machine.Queue, { Size = moved, Remaining = moved })
 		machine.Queued += moved
+		machine.Model:SetAttribute("Burning", true)
 		refreshLabel(machine)
 	end
 end
@@ -122,6 +124,7 @@ function MachineSystem.Step(dt: number)
 			end
 			if machine.Queued <= 0 then
 				machine.BurnCarry = 0
+				machine.Model:SetAttribute("Burning", false)
 			end
 			machine.LabelTimer += dt
 			if machine.LabelTimer >= 0.2 or machine.Queued <= 0 then

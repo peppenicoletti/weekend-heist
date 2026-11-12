@@ -42,6 +42,10 @@ local grabFx = remotes:WaitForChild("GrabFx") :: RemoteEvent
 local assets = ReplicatedStorage:WaitForChild("Assets")
 local template = assets:WaitForChild("MoneyBundle") :: BasePart
 local goldTemplate = assets:WaitForChild("GoldBar") :: BasePart
+local diamondTemplate = assets:WaitForChild("Diamond") :: BasePart
+local function templateFor(kind: string): BasePart
+	return if kind == "Diamond" then diamondTemplate elseif kind == "Gold" then goldTemplate else template
+end
 local soundsFolder = assets:WaitForChild("Sounds")
 local mountain = workspace:WaitForChild("Casino"):WaitForChild("Vault"):WaitForChild("Mountain")
 
@@ -207,7 +211,7 @@ local function playRustle()
 	voiceCursor += 1
 	local voices = rustleVoices[index]
 	local voice = voices[voiceCursor % #voices + 1]
-	voice.PlaybackSpeed = 0.95 + (math.random() - 0.5) * 0.1 -- slightly lowered: deeper paper
+	voice.PlaybackSpeed = 1 + (math.random() - 0.5) * 0.08 -- clean snaps: natural pitch, light variation
 	voice.Volume = (rustles[index] :: Sound).Volume * (0.9 + math.random() * 0.2)
 	-- soft choke: fast grabs blend into each other instead of piling up
 	local previous = lastRustleVoice
@@ -253,6 +257,22 @@ local function playGold()
 	playCascade()
 end
 
+-- Diamond: a bright two-note sparkle (clink an octave-ish up, then higher) plus the coin cascade.
+local function playDiamond()
+	if #tinkVoices > 0 then
+		for step, speed in { 1.5, 2.0 } do
+			task.delay((step - 1) * 0.07, function()
+				tinkCursor += 1
+				local voice = tinkVoices[tinkCursor % #tinkVoices + 1]
+				voice.PlaybackSpeed = speed
+				voice.TimePosition = 0
+				voice:Play()
+			end)
+		end
+	end
+	playCascade()
+end
+
 local function playRemoteRustle(root: BasePart)
 	if #rustles == 0 then
 		return
@@ -270,29 +290,15 @@ local function playRemoteRustle(root: BasePart)
 end
 
 ----------------------------------------------------------------------------------------------------
--- HUD feedback: bag panel punch and "+$" combo counter under the crosshair
+-- HUD feedback (Folk Stud UI): the stat stack punches and the "+$" combo counter under the crosshair grows
+-- and fades. Both live in StarterGui/HeistHud (built from ReplicatedStorage.FolkStudUI).
 ----------------------------------------------------------------------------------------------------
 
-local feedbackGui = Instance.new("ScreenGui")
-feedbackGui.Name = "GrabFeedback"
-feedbackGui.ResetOnSpawn = false
-feedbackGui.IgnoreGuiInset = true
-local comboLabel = Instance.new("TextLabel")
-comboLabel.Name = "Combo"
-comboLabel.AnchorPoint = Vector2.new(0.5, 0)
-comboLabel.Position = UDim2.new(0.5, 0, 0.5, 26)
-comboLabel.Size = UDim2.fromOffset(240, 34)
-comboLabel.BackgroundTransparency = 1
-comboLabel.Font = Enum.Font.GothamBlack
-comboLabel.TextSize = 26
-comboLabel.TextColor3 = Color3.fromRGB(255, 220, 90)
-comboLabel.TextStrokeTransparency = 0.4
-comboLabel.TextTransparency = 1
-comboLabel.TextStrokeTransparency = 1
-comboLabel.Parent = feedbackGui
-local comboScale = Instance.new("UIScale")
-comboScale.Parent = comboLabel
-feedbackGui.Parent = player:WaitForChild("PlayerGui")
+local heistHud = player:WaitForChild("PlayerGui"):WaitForChild("HeistHud")
+local comboGroup = heistHud:WaitForChild("Combo") :: CanvasGroup
+local comboLabel = comboGroup:WaitForChild("Text") :: TextLabel
+local comboDrop = comboGroup:FindFirstChild("TextDrop") :: TextLabel?
+local comboScale = comboGroup:WaitForChild("Pop") :: UIScale
 
 local comboMoney = 0
 local fadeTween: Tween? = nil
@@ -304,9 +310,9 @@ local function formatNumber(n: number): string
 end
 
 local function punchPanel()
-	local hud = player.PlayerGui:FindFirstChild("LoopHUD")
-	local panel = hud and hud:FindFirstChild("Personal")
-	local scale = panel and panel:FindFirstChild("GrabPunch")
+	local stats = heistHud:FindFirstChild("Stats")
+	local stage = stats and stats:FindFirstChild("Stage")
+	local scale = stage and stage:FindFirstChild("Pop")
 	if scale and scale:IsA("UIScale") then
 		scale.Scale = 1.08
 		TweenService:Create(scale, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
@@ -322,8 +328,11 @@ local function onArrival(kind: string)
 	lastArrival = now
 	combo += 1
 	local isGold = kind == "Gold"
-	comboMoney += if isGold then LoopConfig.Gold.Value else LoopConfig.BundleValue
-	if isGold then
+	local isDiamond = kind == "Diamond"
+	comboMoney += if isDiamond then LoopConfig.Diamond.Value elseif isGold then LoopConfig.Gold.Value else LoopConfig.BundleValue
+	if isDiamond then
+		playDiamond()
+	elseif isGold then
 		playGold()
 	else
 		playTink(combo)
@@ -337,14 +346,16 @@ local function onArrival(kind: string)
 		fadeTween:Cancel()
 	end
 	comboLabel.Text = "+$" .. formatNumber(comboMoney)
-	comboLabel.TextTransparency = 0
-	comboLabel.TextStrokeTransparency = 0.4
-	comboScale.Scale = (if isGold then 1.45 else 1.18) + math.min(combo, 20) * 0.01
+	if comboDrop then
+		comboDrop.Text = comboLabel.Text
+	end
+	comboGroup.GroupTransparency = 0
+	comboScale.Scale = (if isDiamond then 1.7 elseif isGold then 1.45 else 1.18) + math.min(combo, 20) * 0.01
 	TweenService:Create(comboScale, TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
 	local tween = TweenService:Create(
-		comboLabel,
+		comboGroup,
 		TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In, 0, false, COMBO_RESET - 0.2),
-		{ TextTransparency = 1, TextStrokeTransparency = 1 }
+		{ GroupTransparency = 1 }
 	)
 	fadeTween = tween
 	tween:Play()
@@ -368,12 +379,12 @@ type Flyer = {
 local fxFolder = Instance.new("Folder")
 fxFolder.Name = "GrabFx"
 fxFolder.Parent = workspace
-local pools: { [string]: { BasePart } } = { Cash = {}, Gold = {} }
+local pools: { [string]: { BasePart } } = { Cash = {}, Gold = {}, Diamond = {} }
 local flyers: { Flyer } = {}
 local function takePart(kind: string): BasePart
 	local part = table.remove(pools[kind])
 	if not part then
-		local clone = (if kind == "Gold" then goldTemplate else template):Clone()
+		local clone = templateFor(kind):Clone()
 		clone.Name = "FlyingBundle"
 		clone.Anchored = true
 		clone.CanCollide = false
@@ -383,7 +394,7 @@ local function takePart(kind: string): BasePart
 		part = clone
 	end
 	local p = part :: BasePart
-	p.Size = (if kind == "Gold" then goldTemplate else template).Size
+	p.Size = templateFor(kind).Size
 	p.Transparency = 0
 	return p
 end
@@ -450,7 +461,7 @@ RunService.RenderStepped:Connect(function(dt)
 			local pos = bezier(startPos, control, endPos, eased)
 			local pop = if t < 0.18 then 1 + 0.15 * math.sin(t / 0.18 * math.pi) else 1
 			local shrink = 1 - 0.7 * eased
-			f.Part.Size = (if f.Kind == "Gold" then goldTemplate else template).Size * (pop * shrink)
+			f.Part.Size = templateFor(f.Kind).Size * (pop * shrink)
 			local spin = CFrame.fromAxisAngle(f.SpinAxis, t * math.pi * 2.2)
 			f.Part.CFrame = CFrame.new(pos) * f.Start.Rotation * spin
 			f.Part.Transparency = if t > 0.8 then (t - 0.8) / 0.2 * 0.7 else 0
@@ -486,7 +497,8 @@ grabFx.OnClientEvent:Connect(function(grabber: Player, cframes: { CFrame }, kind
 		if typeof(cf) ~= "CFrame" or index > 10 then
 			break
 		end
-		local kind = if typeof(kinds) == "table" and kinds[index] == "Gold" then "Gold" else "Cash"
+		local raw = if typeof(kinds) == "table" then kinds[index] else nil
+		local kind = if raw == "Gold" or raw == "Diamond" then raw else "Cash"
 		spawnFlyer(cf, (index - 1) * STAGGER, own, if root and root:IsA("BasePart") then root else nil, kind)
 	end
 end)

@@ -32,6 +32,14 @@ local LoopConfig = {
 		DepthBias = 4, -- weight = 1 + DepthBias * depth (0 at the surface .. 1 at the deepest slot)
 	},
 
+	-- Diamonds (user, 2026-11-12): high-value vault money, even rarer and deeper than gold.
+	-- Placed first (before gold), so the two never share a slot.
+	Diamond = {
+		Value = 50, -- $ per diamond (user, 2026-11-12)
+		Share = 0.01, -- fraction of all mountain slots that hold a diamond (exact count, seeded)
+		DepthBias = 8, -- weight = 1 + DepthBias * depth
+	},
+
 	-- Grabbing bundles from the mountain.
 	GrabBundles = 1, -- bundles taken per grab (default per player; upgrades can raise it later)
 	GrabCooldown = 0.3, -- server-side minimum seconds between grabs
