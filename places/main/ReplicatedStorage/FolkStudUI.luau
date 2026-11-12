@@ -70,10 +70,11 @@ local function shadow(parent, name, x, y, w, h, r, z)
 	return f
 end
 -- art with a black outline and a drop shadow: black copies underneath, in a holder that can float
-local function sticker(parent, name, a, cx, cy, size, z, float)
+local function sticker(parent, name, a, cx, cy, size, z, float, thin)
 	if a == nil then return nil end
 	local h = new("Frame", { Name = name, BackgroundTransparency = 1, Position = UDim2.fromOffset(cx, cy), Size = UDim2.fromOffset(0, 0), ZIndex = z }, parent)
-	for _, d in ipairs({ { 0, 7, 0.5 }, { -3, 0 }, { 3, 0 }, { 0, -3 }, { 0, 3 } }) do
+	-- thin: the art already carries its own thin black outline, so only the soft drop shadow is added
+	for _, d in ipairs(thin and { { 0, 5, 0.5 } } or { { 0, 7, 0.5 }, { -3, 0 }, { 3, 0 }, { 0, -3 }, { 0, 3 } }) do
 		art(h, "Ink", a, d[1], d[2], size, z, d[3]).ImageColor3 = BLACK
 	end
 	art(h, "Art", a, 0, 0, size, z)
@@ -157,15 +158,24 @@ function M.heist(parent, cfg)
 	sticker(top, "VaultIcon", cfg.vaultIcon, 606, 88, 78, 6)
 	text(top, "Detail", "", 330, 130, 19, 5)
 
-	-- bottom left: big icons and big numbers in the icon's colour, no plates
-	local stats = new("Frame", { Name = "Stats", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 24, 1, -20), Size = UDim2.fromOffset(330, 150) }, gui)
+	-- big icons and big numbers in the icon's colour, no plates. cfg.outlined = { [assetId] = true } for art with its own thin outline
+	local thin = cfg.outlined or {}
+	-- bottom left: the bag space (Stage.Pop punches on each grab arrival)
+	local stats = new("Frame", { Name = "Stats", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 24, 1, -20), Size = UDim2.fromOffset(330, 80) }, gui)
 	new("UIScale", { Name = "Fit" }, stats)
 	local st = new("Frame", { Name = "Stage", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromScale(1, 1) }, stats)
 	new("UIScale", { Name = "Pop" }, st)
-	sticker(st, "BagIcon", cfg.bagIcon, 36, 38, 66, 4)
-	text(st, "Bag", "$0/$0", 80, 40, 40, 5, hex("FFC800"), "left")
-	sticker(st, "TokenIcon", cfg.tokenIcon, 36, 110, 60, 4)
-	text(st, "Tokens", "0", 80, 110, 40, 5, hex("FFE600"), "left")
+	sticker(st, "BagIcon", cfg.bagIcon, 46, 40, 92, 4, nil, thin[cfg.bagIcon])   -- wide cash art: a bigger square keeps it readable
+	text(st, "Bag", "0/0", 98, 40, 40, 5, M.COLOR.lime[1], "left")
+	-- left centre: tokens and gems
+	local cur = new("Frame", { Name = "Currency", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 24, 0.5, 0), Size = UDim2.fromOffset(260, 150) }, gui)
+	new("UIScale", { Name = "Fit" }, cur)
+	local cs = new("Frame", { Name = "Stage", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, cur)
+	new("UIScale", { Name = "Pop" }, cs)
+	sticker(cs, "TokenIcon", cfg.tokenIcon, 36, 38, 64, 4, nil, thin[cfg.tokenIcon])
+	text(cs, "Tokens", "0", 80, 38, 40, 5, hex("FFE600"), "left")
+	sticker(cs, "GemIcon", cfg.gemIcon, 36, 110, 62, 4, nil, thin[cfg.gemIcon])
+	text(cs, "Gems", "0", 80, 110, 40, 5, hex("2FD0FF"), "left")
 
 	-- crosshair: the first-person aim point
 	local dot = new("Frame", { Name = "Crosshair", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = WHITE, ZIndex = 8 }, gui)
@@ -251,6 +261,103 @@ function M.setUpgrade(gui, data)
 	end
 	s.Upgrade.Visible = not data.maxed
 	s.Maxed.Visible = data.maxed == true
+end
+
+------------------------------------------------------------------ upgrade shop: tabs on top (General / Tool / Bag), each a list of upgrade rows
+-- d = { name, title, icon, outlined = { [assetId] = true }, tabs = { { key, label, icon, color, header, rows = { { id, title, desc, icon, coinIcon, tool } } } } }
+-- flat: no stud texture anywhere in this window (user 2026-11-12). Icons listed in d.outlined carry their own thin outline.
+local function upgradeRow(c, y, w, r, pal, thin)
+	local h = 108
+	shadow(c, "Row" .. r.id, 4, y, w, h, 16, 1)
+	local f = rect(c, "Row" .. r.id, 4, y, w, h, 16, 2, pal[3]); ink(f, 4)
+	f:SetAttribute("NoHover", true)
+	if r.tool then f:SetAttribute("Tool", r.tool) end
+	local face = rect(f, "Face", 0, 0, w, h - 6, 15, 2); grad(face, pal[1], pal[2])
+	sticker(f, "Icon", r.icon, 56, 50, 78, 4, nil, thin[r.icon])
+	text(f, "Title", r.title, 110, 24, 28, 5, WHITE, "left")
+	text(f, "Desc", r.desc, 110, 50, 17, 5, WHITE, "left")
+	local track = rect(f, "Track", 110, 66, 250, 26, 13, 3, WHITE); ink(track, 3)
+	grad(rect(track, "Fill", 0, 0, 26, 26, 13, 3), M.COLOR.lime[1], M.COLOR.lime[2])
+	text(track, "Level", "Lv 1/1", 125, 13, 16, 5)
+	text(f, "Value", "", 400, 79, 22, 5, M.COLOR.gold[1], "left")
+	local b = button(f, "Buy", w - 156, 20, 140, 62, 14, M.COLOR.lime, 4, { action = "buy", offer = r.id, plain = true })
+	sticker(b, "Icon", r.coinIcon, 34, 29, 44, b.ZIndex + 1, nil, thin[r.coinIcon])
+	text(b, "Price", "0", 90, 29, 28, b.ZIndex + 2)
+	-- finished: the flat lime gradient with white text, no studs and no lip
+	local maxed = rect(f, "Maxed", w - 156, 20, 140, 58, 14, 3); grad(maxed, M.COLOR.lime[1], M.COLOR.lime[2]); ink(maxed, 4)
+	text(maxed, "Label", "MAXED!", 70, 29, 28, 4)
+	maxed.Visible = false
+	return y + h + 12
+end
+function M.upgradeShop(parent, d)
+	local CW, CH = 860, 640
+	local gui, s = screen(parent, d.name or "FolkUpgrade", CW, CH, nil, "upgrade")
+	local WX, WY, WW, WH = 20, 38, CW - 40, CH - 60
+	shadow(s, "Window", WX - 2, WY + 4, WW + 4, WH + 4, 16, 1)
+	local thin = d.outlined or {}
+	local win = rect(s, "Window", WX, WY, WW, WH, 14, 1); ink(win, 4)
+	sticker(s, "Icon", d.icon or M.ART.star, WX + 17, WY - 2, 72, 6, nil, thin[d.icon])
+	text(s, "Title", d.title or "Upgrades", WX + 58, WY - 2, 50, 6, WHITE, "left")   -- letters centred on the top border
+	closeButton(s, WX + WW - 44, WY - 21)
+	-- Modal frees the first-person locked mouse while the window is open
+	new("TextButton", { Name = "Modal", Modal = true, Text = "", BackgroundTransparency = 1, Size = UDim2.fromOffset(1, 1), ZIndex = 1 }, s)
+	-- tabs on top
+	local TW, TH, GAP = 236, 64, 16
+	local tx0 = WX + (WW - (#d.tabs * TW + (#d.tabs - 1) * GAP)) / 2
+	for i, t in ipairs(d.tabs) do
+		local x = tx0 + (i - 1) * (TW + GAP)
+		shadow(s, "Tab" .. t.key, x, WY + 44, TW, TH, 14, 2)
+		local b = button(s, "Tab" .. t.key, x, WY + 44, TW, TH, 14, t.color, 3, { action = "tab", offer = t.key, plain = true })
+		sticker(b, "Icon", t.icon, 38, TH / 2 - 2, 58, b.ZIndex + 1, nil, thin[t.icon])
+		text(b, "Label", t.label, 146, TH / 2 - 2, 30, b.ZIndex + 2)
+	end
+	-- one scrolling list per tab, only the selected one shows
+	local LX, LY = WX + 20, WY + 44 + TH + 24
+	local LW, LH = WW - 40, WH - (44 + TH + 24) - 16
+	for _, t in ipairs(d.tabs) do
+		local list = new("ScrollingFrame", { Name = "Sec" .. t.key, BackgroundTransparency = 1, Position = UDim2.fromOffset(LX, LY), Size = UDim2.fromOffset(LW, LH), ScrollBarThickness = 6,
+			ScrollBarImageColor3 = hex("9A9A9A"), BottomImage = "", TopImage = "", ZIndex = 2, CanvasSize = UDim2.new(), ScrollingDirection = Enum.ScrollingDirection.Y, Visible = false }, s)
+		local y = 4
+		for _, r in ipairs(t.rows) do
+			y = upgradeRow(list, y, LW - 18, r, t.color, thin)
+		end
+		list.CanvasSize = UDim2.fromOffset(0, y + 8)
+	end
+	if d.tabs[1] then M.setTab(gui, d.tabs[1].key) end
+	return gui
+end
+-- show one tab's list; the selected tab gets a thick gold outline (white disappears on the white sheet)
+function M.setTab(gui, key)
+	local s = gui.Root.Stage
+	for _, c in s:GetChildren() do
+		if c:IsA("ScrollingFrame") and c.Name:sub(1, 3) == "Sec" then
+			c.Visible = c.Name == "Sec" .. key
+		elseif c:IsA("TextButton") and c.Name:sub(1, 3) == "Tab" then
+			local o = c:FindFirstChild("Outline")
+			local on = c.Name == "Tab" .. key
+			if o then
+				o.Color = on and hex("FFE600") or BLACK
+				o.Thickness = on and 6 or 4
+			end
+		end
+	end
+	gui:SetAttribute("Tab", key)
+end
+-- data = { level, max, valueText, cost, maxed }
+function M.setUpgradeRow(gui, id, data)
+	for _, sec in gui.Root.Stage:GetChildren() do
+		local f = sec:IsA("ScrollingFrame") and sec:FindFirstChild("Row" .. id)
+		if f then
+			local track = f.Track
+			local frac = data.level / math.max(data.max, 1)
+			TS:Create(track.Fill, TweenInfo.new(0.25, Enum.EasingStyle.Quad), { Size = UDim2.fromOffset(math.max(26, frac * track.Size.X.Offset), 26) }):Play()
+			track.Level.Text = string.format("Lv %d/%d", data.level, data.max)
+			f.Value.Text = data.valueText or ""
+			f.Buy.Visible = not data.maxed
+			f.Maxed.Visible = data.maxed == true
+			f.Buy.Price.Text = tostring(data.cost or 0)
+		end
+	end
 end
 
 function M.setBar(gui, frac, secs)

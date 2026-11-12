@@ -66,13 +66,19 @@ local function headPosition(): Vector3?
 	return if head and head:IsA("BasePart") then head.Position else nil
 end
 
+-- per-player stats published by the server (player attributes), config value as fallback
+local function stat(name: string, fallback: number): number
+	local v = player:GetAttribute(name)
+	return if typeof(v) == "number" then v else fallback
+end
+
 local function findTarget(screenPoint: Vector2): BasePart?
 	local eye = headPosition()
 	if not eye then
 		return nil
 	end
 	local ray = camera:ViewportPointToRay(screenPoint.X, screenPoint.Y)
-	local reach = LoopConfig.GrabRange
+	local reach = stat("GrabRange", LoopConfig.GrabRange) -- equipped tool's reach (server-validated)
 	local best: BasePart? = nil
 	local bestScore = math.huge
 	local cosCone = math.cos(math.rad(AIM_CONE))
@@ -92,7 +98,7 @@ end
 
 local function tryGrab(screenPoint: Vector2)
 	local now = os.clock()
-	if now - lastSend < LoopConfig.GrabCooldown then
+	if now - lastSend < stat("GrabCooldown", LoopConfig.GrabCooldown) then
 		return
 	end
 	local part = findTarget(screenPoint)
@@ -198,7 +204,11 @@ local lastRustle = 0
 local voiceCursor = 0
 local lastRustleVoice: Sound? = nil
 local RUSTLE_CHOKE = 0.12 -- seconds: the previous rustle fades out when a new one starts
-local function playRustle()
+-- multi-item grabs (user 2026-11-12): one snap per item, in quick succession ("snap-snap"), each a touch higher
+local RUSTLE_GAP = 0.1 -- seconds between the snaps of one grab
+local RUSTLE_MAX = 4 -- at most this many snaps per grab
+local function playRustle(step: number?)
+	step = step or 1
 	if #rustles == 0 then
 		return
 	end
@@ -211,11 +221,11 @@ local function playRustle()
 	voiceCursor += 1
 	local voices = rustleVoices[index]
 	local voice = voices[voiceCursor % #voices + 1]
-	voice.PlaybackSpeed = 1 + (math.random() - 0.5) * 0.08 -- clean snaps: natural pitch, light variation
-	voice.Volume = (rustles[index] :: Sound).Volume * (0.9 + math.random() * 0.2)
-	-- soft choke: fast grabs blend into each other instead of piling up
+	voice.PlaybackSpeed = 1 + (step - 1) * 0.05 + (math.random() - 0.5) * 0.06 -- clean snaps: natural pitch, light variation, rising within a grab
+	voice.Volume = (rustles[index] :: Sound).Volume * (0.9 + math.random() * 0.2) * (if step > 1 then 0.9 else 1)
+	-- soft choke: fast grabs blend into each other instead of piling up (the snaps of one grab ring out together)
 	local previous = lastRustleVoice
-	if previous and previous ~= voice and previous.IsPlaying then
+	if step == 1 and previous and previous ~= voice and previous.IsPlaying then
 		local fade = TweenService:Create(previous, TweenInfo.new(RUSTLE_CHOKE), { Volume = 0 })
 		fade.Completed:Once(function()
 			previous:Stop()
@@ -487,7 +497,11 @@ grabFx.OnClientEvent:Connect(function(grabber: Player, cframes: { CFrame }, kind
 	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
 	local own = grabber == player
 	if own then
-		playRustle()
+		local snaps = math.min(#cframes, RUSTLE_MAX)
+		playRustle(1)
+		for step = 2, snaps do
+			task.delay((step - 1) * RUSTLE_GAP, playRustle, step)
+		end
 	elseif root and root:IsA("BasePart") then
 		playRemoteRustle(root)
 	else

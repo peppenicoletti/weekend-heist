@@ -12,7 +12,7 @@ local LoopState = require(script.Parent.LoopState)
 
 local MachineSystem = {}
 
-type Batch = { Size: number, Remaining: number }
+type Batch = { Size: number, Remaining: number, Rate: number } -- Rate: the depositor's BurnSpeed
 type Machine = {
 	Model: Model,
 	Queue: { Batch },
@@ -64,6 +64,7 @@ function MachineSystem.Init(casino: Folder)
 			}
 			machines[model] = machine
 			model:SetAttribute("Burning", false) -- read by clients for machine sounds (Agent A)
+			model:SetAttribute("BatchesCompleted", 0) -- read by clients for machine animations (Agent B)
 			refreshLabel(machine)
 		end
 	end
@@ -90,7 +91,7 @@ function MachineSystem.Deposit(player: Player, prompt: ProximityPrompt)
 	end
 	local moved = LoopState.MoveBagToMachine(player, free)
 	if moved > 0 then
-		table.insert(machine.Queue, { Size = moved, Remaining = moved })
+		table.insert(machine.Queue, { Size = moved, Remaining = moved, Rate = LoopState.GetStat(player, "BurnSpeed", 1) })
 		machine.Queued += moved
 		machine.Model:SetAttribute("Burning", true)
 		refreshLabel(machine)
@@ -102,12 +103,15 @@ local function finishBatch(machine: Machine, batch: Batch)
 	local tokens = math.floor(money / LoopConfig.MoneyPerToken)
 	machine.TokenCarry = money - tokens * LoopConfig.MoneyPerToken
 	LoopState.GiveTokensToAll(tokens)
+	local model = machine.Model -- one-shot Complete/Jackpot animation on clients (Agent B)
+	model:SetAttribute("BatchesCompleted", ((model:GetAttribute("BatchesCompleted") :: number?) or 0) + 1)
 end
 
 function MachineSystem.Step(dt: number)
 	for _, machine in machines do
 		if machine.Queued > 0 then
-			machine.BurnCarry += LoopConfig.BurnRate * dt
+			local head = machine.Queue[1]
+			machine.BurnCarry += LoopConfig.BurnRate * (if head then head.Rate else 1) * dt
 			local budget = math.floor(machine.BurnCarry)
 			machine.BurnCarry -= budget
 			while budget > 0 and #machine.Queue > 0 do

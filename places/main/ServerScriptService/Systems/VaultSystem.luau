@@ -401,10 +401,15 @@ function VaultSystem.GetMountainFolder(): Folder
 	return mountainFolder
 end
 
--- Nearest grabbable, in-reach slots to `startId` (inclusive) that fit in `budget` (free bag money),
+-- Nearest grabbable, in-reach slots to `startId` (inclusive) that fit in `budget` (free bag spots),
 -- walking the neighbour graph. The start slot may already be gone (another player was faster): its
 -- neighbours are used instead. `eye` is the player's head position.
-local function collectBundles(startId: number, count: number, eye: Vector3, budget: number): { number }
+-- bag spots a slot takes (the bag holds items, not money: user 2026-11-12)
+local function slotSpots(id: number): number
+	return if slotDiamond[id] then LoopState.ItemSpots("Diamond") elseif slotGold[id] then LoopState.ItemSpots("Gold") else 1
+end
+
+local function collectBundles(startId: number, count: number, eye: Vector3, budget: number, range: number): { number }
 	local result: { number } = {}
 	local queue = { startId }
 	local seen: { [number]: boolean } = { [startId] = true }
@@ -412,11 +417,11 @@ local function collectBundles(startId: number, count: number, eye: Vector3, budg
 	while head <= #queue and #result < count and head <= 300 do
 		local id = queue[head]
 		head += 1
-		if parts[id] and isGrabbable(id) and slotValue[id] <= budget
-			and (slotCFrame[id].Position - eye).Magnitude <= LoopConfig.GrabRange + 2
+		if parts[id] and isGrabbable(id) and slotSpots(id) <= budget
+			and (slotCFrame[id].Position - eye).Magnitude <= range + 2
 		then
 			table.insert(result, id)
-			budget -= slotValue[id]
+			budget -= slotSpots(id)
 		end
 		for _, list in { side[id], above[id], below[id] } do
 			for _, n in list do
@@ -446,7 +451,8 @@ function VaultSystem.Grab(player: Player, slotId: unknown): ({ CFrame }?, { stri
 		return nil
 	end
 	local now = os.clock()
-	if now - (lastGrab[player] or 0) < LoopConfig.GrabCooldown then
+	-- cooldown and reach come from the player's equipped tool and its upgrades
+	if now - (lastGrab[player] or 0) < LoopState.GetStat(player, "GrabCooldown", LoopConfig.GrabCooldown) - 0.05 then
 		return nil
 	end
 	local data = LoopState.GetPlayer(player)
@@ -461,13 +467,14 @@ function VaultSystem.Grab(player: Player, slotId: unknown): ({ CFrame }?, { stri
 	local head = character:FindFirstChild("Head")
 	local eye = if head and head:IsA("BasePart") then head.Position else root.Position
 	-- the aimed slot must be in reach; the slots actually taken are the nearest grabbable ones to it
-	if (eye - slotCFrame[id].Position).Magnitude > LoopConfig.GrabRange + 2 then
+	local range = LoopState.GetStat(player, "GrabRange", LoopConfig.GrabRange)
+	if (eye - slotCFrame[id].Position).Magnitude > range + 2 then
 		return nil
 	end
 	lastGrab[player] = now
 
-	local free = LoopState.GetBagCapacity(player) - data.Bag
-	if free < VALUE then
+	local free = LoopState.GetBagFree(player)
+	if free < 1 then
 		LoopState.Notify(player, "Bag full: take it to a burn machine")
 		return nil
 	end
@@ -476,17 +483,19 @@ function VaultSystem.Grab(player: Player, slotId: unknown): ({ CFrame }?, { stri
 	local taken: { CFrame } = {}
 	local kinds: { string } = {}
 	local money = 0
-	for _, n in collectBundles(id, count, eye, free) do
+	local items = { Cash = 0, Gold = 0, Diamond = 0 }
+	for _, n in collectBundles(id, count, eye, free, range) do
 		taken[#taken + 1] = slotCFrame[n]
 		kinds[#kinds + 1] = if slotDiamond[n] then "Diamond" elseif slotGold[n] then "Gold" else "Cash"
 		money += slotValue[n]
+		items[kinds[#kinds]] += 1
 		removeSlot(n)
 	end
 	if #taken == 0 then
 		LoopState.Notify(player, "Bag full: take it to a burn machine")
 		return nil
 	end
-	LoopState.TakeFromVault(player, money)
+	LoopState.TakeFromVault(player, items)
 	if LoopState.GetVault() <= 0 then
 		LoopState.Notify(player, "The vault is empty")
 	end

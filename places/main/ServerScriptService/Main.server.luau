@@ -113,22 +113,38 @@ end)
 
 -- Upgrade purchases come from the stud Upgrade window (the kiosk prompt only opens it, client side).
 -- The server validates everything: id, cooldown, tokens (inside UpgradeSystem).
-local UPGRADES: { [string]: (Player) -> () } = {
-	Bag = UpgradeSystem.UpgradeBag,
-}
 local lastBuy: { [Player]: number } = {}
 buyUpgrade.OnServerEvent:Connect(function(player: Player, upgradeId: unknown)
-	if typeof(upgradeId) ~= "string" then
+	if typeof(upgradeId) ~= "string" or #upgradeId > 40 then
 		return
 	end
-	local buy = UPGRADES[upgradeId]
 	local now = os.clock()
-	if not buy or now - (lastBuy[player] or 0) < 0.3 then
+	if now - (lastBuy[player] or 0) < 0.3 then
 		return
 	end
 	lastBuy[player] = now
-	buy(player)
+	UpgradeSystem.Buy(player, upgradeId)
 end)
+
+-- walk speed comes from the General upgrade, also after a respawn
+local function applyWalkSpeed(player: Player)
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		humanoid.WalkSpeed = LoopState.GetStat(player, "WalkSpeed", 16)
+	end
+end
+local function watchCharacter(player: Player)
+	player.CharacterAdded:Connect(function(character)
+		character:WaitForChild("Humanoid")
+		applyWalkSpeed(player)
+	end)
+	applyWalkSpeed(player)
+end
+Players.PlayerAdded:Connect(watchCharacter)
+for _, player in Players:GetPlayers() do
+	watchCharacter(player)
+end
 Players.PlayerRemoving:Connect(function(player)
 	lastBuy[player] = nil
 end)
