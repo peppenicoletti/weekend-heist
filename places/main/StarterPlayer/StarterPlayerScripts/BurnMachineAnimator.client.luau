@@ -9,7 +9,7 @@
 -- exactly as before, only the parts are not placed; the first frame back in view places the current pose. The view test
 -- uses a sphere of VIEW_RADIUS studs, wider than the machine, so its shadows from the furnace glow never freeze on screen.
 --
--- v2 (user 2026-11-13): when THIS player buys HOT MACHINES Lv 7 (LoopState attribute Up_BurnSpeed >= STAGES[2].Level), the
+-- v2 (user 2026-11-13; Lv 6 since the user's fix the same day): when THIS player reaches HOT MACHINES Lv 6 (LoopState attribute Up_BurnSpeed >= STAGES[2].Level), the
 --   machine evolves for this client only (HOT MACHINES is a personal upgrade). A client copy of
 --   ReplicatedStorage.Assets.BurnMachineV2 (the user's new model; clips Idle / Burning / Jackpot in
 --   Shared.BurnMachineV2.Data) stands on v1's AnimOrigin; v1 is hidden locally (LocalTransparencyModifier) and no longer
@@ -24,10 +24,15 @@
 --   them"): copies of v1's FX meshes (FX_Aura spinning fire rings, embers, bursts, floor ring, sparks) stand around v2
 --   at several heights (V1_FX_COPIES) and play v1's own clips: Idle, BurningLoop while burning, Complete when a batch
 --   pays out, Jackpot when the machine empties. Loops are phase-shifted per copy, flipped copies spin the other way,
---   one-shots go off bottom to top.
+--   one-shots go off bottom to top. While the machine burns the rings keep spinning in BurningLoop for the whole burn
+--   (user fix 2026-11-13): batches that finish mid-burn (auto-deposit feeds a full machine in small batches) no longer
+--   restart them on the one-shot Complete, and a new deposit brings them back at once, even during a jackpot. The
+--   evolved machines stay busy (rings, Burning clip, embers) while the server burns OR A's conveyor still feeds items in
+--   (client attribute FeedLeft from DepositFx): at x2-x3 the server finishes long before the last item has ridden in.
+--   The jackpot then waits for the last item.
 -- v3 (user 2026-11-13): at the last HOT MACHINES level (Lv 11) the machine evolves again, into the user's Infernal Forge
 --   (ReplicatedStorage.Assets.BurnMachineV3, clips in Shared.BurnMachineV3.Data). Stages are listed in STAGES: v2 at
---   Lv 7, v3 at Lv 11; a player who reaches both in one Upgrade visit sees one shot, straight to v3. v3 plays
+--   Lv 6, v3 at Lv 11; a player who reaches both in one Upgrade visit sees one shot, straight to v3. v3 plays
 --   Activation when a burn starts, then Burning; Jackpot then Cooldown when the machine empties. VFX (user's choice):
 --   the multiplied v1 rings sized for v3, plus forge fire at the model's own VFX points (sparks out of the furnace
 --   mouth, embers at the crown, a glowing core, coins + a fire fountain at the jackpot). The shot to v3 is the infernal
@@ -126,7 +131,7 @@ type StageDef = {
 	Theme: string,
 }
 local STAGES: { [number]: StageDef } = {
-	[2] = { Level = 7, Template = "BurnMachineV2", Data = "BurnMachineV2", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot", Fx = V1_FX_COPIES_V2, Theme = "Gold" },
+	[2] = { Level = 6, Template = "BurnMachineV2", Data = "BurnMachineV2", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot", Fx = V1_FX_COPIES_V2, Theme = "Gold" },
 	[3] = {
 		Level = 11, Template = "BurnMachineV3", Data = "BurnMachineV3", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot",
 		Start = "Activation", End = "Cooldown", Fx = V1_FX_COPIES_V3, Theme = "Infernal",
@@ -195,6 +200,9 @@ type EvoMachine = {
 	Coins: ParticleEmitter?,
 	Stars: ParticleEmitter?,
 	Burst: { ParticleEmitter }, -- jackpot only (v3's fire fountain)
+	LastPuff: number, -- os.clock() of the last small puff for a batch finished mid-burn
+	Busy: boolean, -- busy() when last checked
+	PendingJackpot: boolean, -- the server finished while items were still riding in: jackpot with the last one
 	Fx: { FxCopy },
 	FxClip: string, -- v1 clip name
 	FxTime: number,
@@ -312,18 +320,28 @@ local function playSound(id: string, volume: number, speed: number, at: Instance
 	end)
 end
 
+-- an evolved machine looks busy while the server burns OR A's conveyor still feeds it (FeedLeft: client attribute set by
+-- DepositFx, items that still have to enter the furnace)
+local function busy(model: Model): boolean
+	local feed = model:GetAttribute("FeedLeft")
+	return model:GetAttribute("Burning") == true or (typeof(feed) == "number" and feed > 0)
+end
+
 local function evoBaseLoop(m: EvoMachine, model: Model): string
-	return if model:GetAttribute("Burning") == true then m.Def.Burning else m.Def.Idle
+	return if busy(model) then m.Def.Burning else m.Def.Idle
 end
 
 local function v1FxLoop(model: Model): string
-	return if model:GetAttribute("Burning") == true then "BurningLoop" else "Idle"
+	return if busy(model) then "BurningLoop" else "Idle"
 end
 
 -- the Burning clip (len s: v2 10, v3 6.6) is stretched to the burn that just started: about 4 items a second go in
+-- (the furnace's items or the conveyor's, whichever lasts longer)
 local function burnSpeed(machine: Model, len: number): number
 	local left = machine:GetAttribute("ItemsLeft")
-	local estimate = math.max(3, (if typeof(left) == "number" then left else 12) / 4)
+	local feed = machine:GetAttribute("FeedLeft")
+	local items = math.max(if typeof(left) == "number" then left else 12, if typeof(feed) == "number" then feed else 0)
+	local estimate = math.max(3, items / 4)
 	return math.clamp(len / estimate, 0.8, 2.5)
 end
 
@@ -619,13 +637,13 @@ local function buildEvo(p: Player, stage: number): EvoMachine?
 		return nil
 	end
 	local machine = p.Rig.Model
-	local burning = machine:GetAttribute("Burning") == true
+	local burning = busy(machine)
 	local m: EvoMachine = {
 		Model = model, Rig = rig, A = A, Def = def, Stage = stage, Base = rig.Scale,
 		Clip = if burning then def.Burning else def.Idle, Time = 0, Loop = true, Next = nil,
 		Speed = if burning then burnSpeed(machine, A.Clips[def.Burning].Duration) else 1,
 		Pose = A.NewPose(), From = A.NewPose(), Out = A.NewPose(), Fade = 0,
-		Embers = {}, FireLight = nil, Glow = nil, Coins = nil, Stars = nil, Burst = {},
+		Embers = {}, FireLight = nil, Glow = nil, Coins = nil, Stars = nil, Burst = {}, LastPuff = 0, Busy = burning, PendingJackpot = false,
 		Fx = {}, FxClip = v1FxLoop(machine), FxTime = 0, FxLoop = true,
 	}
 	if stage == 3 then
@@ -698,6 +716,45 @@ local function evolve(p: Player, stage: number)
 	end
 end
 
+-- the evolved machine starts / stops its burning look (rings, Burning clip, embers) when busy() flips
+local function evoBusyChanged(p: Player, model: Model)
+	local m = p.Evo
+	if not m then
+		return
+	end
+	local on = busy(model)
+	if on == m.Busy then
+		return
+	end
+	m.Busy = on
+	setBurningFx(m, on)
+	if not on and m.PendingJackpot then
+		-- the server finished while items were still riding in: the jackpot comes with the last item
+		m.PendingJackpot = false
+		playEvo(m, m.Def.Jackpot, false, m.Def.End)
+		jackpotFx(m, 1)
+		playFx(m, "Jackpot", false)
+		if p.Sfx then
+			p.Sfx.Play("Jackpot")
+		end
+		return
+	end
+	if on then
+		m.Speed = burnSpeed(model, m.A.Clips[m.Def.Burning].Duration)
+		playFx(m, "BurningLoop", true) -- rings spin for the whole burn, at once (even over a jackpot one-shot)
+	elseif m.FxLoop then
+		playFx(m, "Idle", true)
+	end
+	if m.Loop then
+		local start = m.Def.Start
+		if on and start then
+			playEvo(m, start, false) -- v3: Activation, then the Burning loop
+		else
+			playEvo(m, evoBaseLoop(m, model), true)
+		end
+	end
+end
+
 ----------------------------------------------------------------------------------------------------
 -- v1 player
 ----------------------------------------------------------------------------------------------------
@@ -767,26 +824,14 @@ local function attach(model: Model)
 		if burning and p.Sfx then
 			p.Sfx.Play("Start") -- cash deposited: lever + coins in
 		end
-		local m = p.Evo
-		if m then
-			if burning then
-				m.Speed = burnSpeed(model, m.A.Clips[m.Def.Burning].Duration)
-			end
-			setBurningFx(m, burning)
-			if m.Loop then
-				local start = m.Def.Start
-				if burning and start then
-					playEvo(m, start, false) -- v3: Activation, then the Burning loop
-				else
-					playEvo(m, evoBaseLoop(m, model), true)
-				end
-			end
-			if m.FxLoop then
-				playFx(m, v1FxLoop(model), true)
-			end
+		if p.Evo then
+			evoBusyChanged(p, model)
 		elseif p.Loop then
 			play(p, baseLoop(model), true)
 		end
+	end))
+	table.insert(p.Conns, model:GetAttributeChangedSignal("FeedLeft"):Connect(function()
+		evoBusyChanged(p, model)
 	end))
 	table.insert(p.Conns, model:GetAttributeChangedSignal("BatchesCompleted"):Connect(function()
 		-- Burning and BatchesCompleted change in the same server step; read Burning once both have arrived.
@@ -795,16 +840,24 @@ local function attach(model: Model)
 				return
 			end
 			local burning = model:GetAttribute("Burning") == true
-			local clip = if burning then "Complete" else "Jackpot"
+			local m = p.Evo
+			-- evolved machine, server done but items still riding in: the jackpot waits for the last one (evoBusyChanged)
+			local pending = m ~= nil and not burning and busy(model)
+			local clip = if burning or pending then "Complete" else "Jackpot"
 			if p.Sfx then
 				p.Sfx.Play(clip)
 			end
-			local m = p.Evo
 			if m then
-				-- v2 / v3 have no "Complete": a small puff while it keeps burning; the full Jackpot (v3: then Cooldown) once empty
-				if burning then
-					jackpotFx(m, 0.35)
-					playFx(m, "Complete", false)
+				-- v2 / v3 have no "Complete": a small puff (at most every 1.2 s: auto-deposit can make many small batches) and
+				-- the rings keep spinning; the full Jackpot (v3: then Cooldown) once the machine is empty and fed
+				if burning or pending then
+					if pending then
+						m.PendingJackpot = true
+					end
+					if os.clock() - m.LastPuff > 1.2 then
+						m.LastPuff = os.clock()
+						jackpotFx(m, 0.35)
+					end
 				else
 					playEvo(m, m.Def.Jackpot, false, m.Def.End)
 					jackpotFx(m, 1)
@@ -905,7 +958,7 @@ RunService.RenderStepped:Connect(function(dt)
 end)
 
 ----------------------------------------------------------------------------------------------------
--- Evolution shots (HOT MACHINES Lv 7: golden explosion; Lv 11: infernal version), this client only
+-- Evolution shots (HOT MACHINES Lv 6: golden explosion; Lv 11: infernal version), this client only
 ----------------------------------------------------------------------------------------------------
 
 local function newFx(name: string, size: Vector3, cf: CFrame, color: Color3, transparency: number, shape: Enum.PartType?): Part
@@ -1174,7 +1227,7 @@ local function onLevel(withCutscene: boolean)
 			task.wait(0.1)
 		end
 		task.wait(0.25)
-		-- read the level again now: Lv 7 and Lv 11 bought in one Upgrade visit give one shot, straight to v3
+		-- read the level again now: Lv 6 and Lv 11 bought in one Upgrade visit give one shot, straight to v3
 		local stage = targetStage()
 		if stage > shown then
 			local target: Player? = nil

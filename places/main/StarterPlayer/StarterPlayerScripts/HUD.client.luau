@@ -70,20 +70,21 @@ local barFill = bar:WaitForChild("Fill") :: Frame
 local completed = hud:WaitForChild("Completed") :: Frame
 
 local barWidth = -1
+-- counted in items, not dollars (user 2026-11-13): a bundle, a gold bar and a diamond count one each
 local function refreshGoal()
-	local total = math.max(attr(state, "Total"), 1)
-	local burned = attr(state, "Burned")
+	local total = math.max(attr(state, "TotalItems"), 1)
+	local burned = attr(state, "BurnedItems")
 	local width = math.max(28, math.clamp(burned / total, 0, 1) * (bar:GetAttribute("BarWidth") or 560))
 	if width ~= barWidth then
 		barWidth = width
 		TweenService:Create(barFill, TweenInfo.new(0.2, Enum.EasingStyle.Quad), { Size = UDim2.new(0, width, 1, 0) }):Play()
 	end
-	setText(bar:FindFirstChild("Value"), string.format("$%s / $%s", formatNumber(burned), formatNumber(total)))
+	setText(bar:FindFirstChild("Value"), string.format("%s / %s", formatNumber(burned), formatNumber(total)))
 	setText(top:FindFirstChild("Detail"), string.format(
-		"IN VAULT $%s     CARRIED $%s     IN MACHINES $%s",
-		formatNumber(attr(state, "Vault")),
-		formatNumber(attr(state, "Carried")),
-		formatNumber(attr(state, "InMachines"))
+		"IN VAULT %s     CARRIED %s     IN MACHINES %s",
+		formatNumber(attr(state, "VaultItems")),
+		formatNumber(attr(state, "CarriedItems")),
+		formatNumber(attr(state, "ItemsInMachines"))
 	))
 	local isDone = state:GetAttribute("Completed") == true
 	if isDone and not completed.Visible then

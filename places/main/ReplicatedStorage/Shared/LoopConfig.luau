@@ -6,22 +6,27 @@
 
 local LoopConfig = {
 	-- Each money bundle in the vault mountain is worth this much.
-	-- Total money = Mountain.TotalBundles * BundleValue.
+	-- Total money = the values of all the mountain's slots: TotalBundles slots worth BundleValue each, except the gold and
+	-- diamond shares (Gold.Value, Diamond.Value). With 30,952 slots that is about $58,500.
 	BundleValue = 1, -- $1 per banknote bundle (user, 2026-11-11)
 
 	-- The vault money mountain (studs). Built at runtime from ReplicatedStorage.Assets.MoneyBundle.
 	-- Shape: a soft bell, height(r) = Height * exp(-(r / Spread)^2), cut at Radius. Spread is solved at
 	-- server start so the mountain holds exactly TotalBundles bundles.
 	Mountain = {
-		TotalBundles = 21_172,
-		Radius = 35, -- base radius (ø70)
-		Height = 22,
+		TotalBundles = 30_952, -- user 2026-11-13: +30% (21,172 -> 27,524), then a bit taller everywhere at the same spread (+12.5%)
+		Radius = 40, -- base radius (ø80; the vault room is 104 x 112 since 2026-11-13). Was 35 (ø70) before 2026-11-13
+		Height = 18, -- user 2026-11-13: was 22, then 16 (flatter), then 18 ("a bit taller everywhere"); steepest side about 33 degrees
 		LayerHeight = 0.5,
 		Seed = 2026, -- deterministic placement noise
 		PosJitter = 0.35, -- studs, horizontal
 		LiftJitter = 0.12, -- studs, vertical
 		SlopeTilt = 0.7, -- 0..1: how much bundles lean with the slope
 		TiltJitter = 12, -- degrees of extra random pitch/roll
+		-- digging limits (user 2026-11-13: like a sand pile, no digging straight down, nothing left hanging in the air)
+		MaxSlope = 60, -- degrees: steepest wall a take may leave (the bell averages 48 at its steepest; the layer edges are steeper)
+		SlopeRadius = 3, -- studs around an item where that wall is checked
+		SlopeTolerance = 1, -- studs of extra height allowed (layer steps and placement noise)
 	},
 
 	-- Gold bars (user, 2026-11-11): rarer and worth more. They replace some bundle slots in the mountain,

@@ -219,6 +219,9 @@ local function queuedCount(q: Queue): number
 	return #q.Kinds + q.Riding
 end
 local function countChanged(q: Queue)
+	-- (Agent B, 2026-11-13, record B-2026-11-13-burn-machine-evo-fixes) client-only attribute: items that still have to
+	-- enter this furnace, so B's BurnMachineAnimator keeps the evolved machines burning until the last one is in
+	q.Machine:SetAttribute("FeedLeft", queuedCount(q))
 	if q.OnChange then
 		q.OnChange()
 	end

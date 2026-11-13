@@ -325,7 +325,7 @@ end
 -- Baked clips (GltfNodeAnim): one player per animated model copy
 ----------------------------------------------------------------------------------------------------
 
-type ClipPlayer = { Anim: any, Rig: any, Pose: any, A: any, B: any, Clip: string?, T: number, Prev: string?, PrevT: number, Fade: number }
+type ClipPlayer = { Anim: any, Rig: any, Pose: any, A: any, B: any, Clip: string?, T: number, Prev: string?, PrevT: number, Fade: number, Speed: number? }
 local animCache: { [string]: any } = {}
 local function animFor(id: string): any?
 	local cached = animCache[id]
@@ -353,7 +353,8 @@ local function newPlayer(model: Model, id: string): ClipPlayer?
 	return { Anim = a, Rig = rig, Pose = a.NewPose(), A = a.NewPose(), B = a.NewPose(), Clip = nil, T = 0, Prev = nil, PrevT = 0, Fade = 1 }
 end
 
-local function play(p: ClipPlayer?, clip: string?)
+-- speed: a quicker clip when the next action comes sooner than the clip lasts (Agent A, 2026-11-13: maxed tools)
+local function play(p: ClipPlayer?, clip: string?, speed: number?)
 	if not p or not clip or not p.Anim.Clips[clip] then
 		return
 	end
@@ -363,6 +364,7 @@ local function play(p: ClipPlayer?, clip: string?)
 	p.Prev, p.PrevT = p.Clip, p.T
 	p.Clip, p.T = clip, 0
 	p.Fade = if p.Prev then 0 else 1
+	p.Speed = speed or 1
 end
 
 -- advances the clip(s) and places the rig's parts (the model's PrimaryPart must already be where it belongs)
@@ -370,7 +372,7 @@ local function stepPlayer(p: ClipPlayer, dt: number)
 	local clips = p.Anim.Clips
 	if p.Clip then
 		local d = clips[p.Clip].Duration
-		p.T += dt
+		p.T += dt * (p.Speed or 1)
 		if LOOPS[p.Clip] then
 			if d > 0 then
 				p.T %= d
@@ -1030,6 +1032,19 @@ local function showOwnRoll(roll: number, roll2: number?)
 	TweenService:Create(rollScale, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
 end
 
+-- the own roll: the label and the Roll_N clip(s), sped up so a clip ends before the next roll (Agent A, 2026-11-13: the
+-- 0.5 s clip was cut by the maxed die's 0.3 s rolls)
+local function showRollAnim(roll: number, roll2: number?)
+	showOwnRoll(roll, roll2)
+	local clip = viewPlayer and viewPlayer.Anim.Clips["Roll_" .. roll]
+	local length = if clip then clip.Duration else 0.5
+	local speed = math.max(1, length / math.max(0.1, (currentStats.Interval or length) * 0.95))
+	play(viewPlayer, "Roll_" .. roll, speed)
+	if roll2 then
+		play(view2Player, "Roll_" .. roll2, speed)
+	end
+end
+
 local toastSeq = 0
 local function showToast(text: string, color: Color3?)
 	toastSeq += 1
@@ -1185,6 +1200,27 @@ end
 -- Using
 ----------------------------------------------------------------------------------------------------
 
+-- Pre-rolled dice (Agent A, 2026-11-13): the server tells us the next pairs (attributes DiceNext, r1 * 10 + r2, and
+-- DiceIndex), so the roll, its clip and every item it takes show at the click; the server's answer only confirms them.
+local diceSent: { number } = {} -- send times of our dice pulses the server has not used yet
+local diceShown: { number } = {} -- the pairs shown at the click, oldest first, waiting for the server's roll
+local diceIndexSeen = (player:GetAttribute("DiceIndex") :: number?) or 1
+player:GetAttributeChangedSignal("DiceIndex"):Connect(function()
+	local now = (player:GetAttribute("DiceIndex") :: number?) or 1
+	for _ = 1, math.max(0, now - diceIndexSeen) do
+		table.remove(diceSent, 1)
+	end
+	diceIndexSeen = now
+end)
+local function nextDice(): number?
+	local t = os.clock()
+	while diceSent[1] and t - diceSent[1] > 2 do
+		table.remove(diceSent, 1) -- never used: the server refused that pulse
+	end
+	local list = string.split(tostring(player:GetAttribute("DiceNext") or ""), " ")
+	return tonumber(list[#diceSent + 1])
+end
+
 local function localPulse()
 	local def = currentDef
 	if not def or def.Mode == "Stream" then
@@ -1207,15 +1243,23 @@ local function localPulse()
 	-- shape as the server's) fly now; the server takes exactly these if its own selection agrees, or they go back
 	local picks: { BasePart } = {}
 	local requestId: number? = nil
+	local diceCode: number? = nil
+	local point: Vector3? = nil -- where a "Scoop" aim hit the pile: the server centres its shape there too (Agent A)
 	if (def.Mode == "Pulse" or def.Mode == "Dice") and root then
-		local parts = ToolShapes.Select(def.Shape, currentStats, eye, aim, root.CFrame, toolOverlap, pileRay)
-		-- the die shows its smallest roll at once; the rest of the roll flies in with the server's answer
-		local count = if def.Mode == "Dice"
-			then math.max(1, math.floor((if (currentStats.Dice or 1) >= 2 then 2 else 1) * (currentStats.PerPip or 1) * (currentStats.Multiplier or 1) + 0.5))
-			else (currentStats.Items or 1)
+		local parts, at = ToolShapes.Select(def.Shape, currentStats, eye, aim, root.CFrame, toolOverlap, pileRay)
+		point = at
+		local count = currentStats.Items or 1
+		if def.Mode == "Dice" then
+			-- the next pre-rolled pair: the whole roll flies now (Agent A, 2026-11-13). Not known yet: the smallest roll flies
+			-- now and the rest with the server's answer, as before
+			diceCode = nextDice()
+			local double = (currentStats.Dice or 1) >= 2
+			local pips = if diceCode then (diceCode // 10) + (if double then diceCode % 10 else 0) else (if double then 2 else 1)
+			count = math.max(1, math.floor(pips * (currentStats.PerPip or 1) * (currentStats.Multiplier or 1) + 0.5))
+		end
 		picks, requestId = predict(parts, count, true)
 	end
-	toolUse:FireServer("Pulse", aim, eye, slotIds(picks), requestId)
+	toolUse:FireServer("Pulse", aim, eye, slotIds(picks), requestId, point)
 	if def.Mode == "Pulse" then
 		local hit: Vector3? = nil
 		if def.Shape == "Scoop" then
@@ -1229,6 +1273,12 @@ local function localPulse()
 		end
 	elseif def.Mode == "Dice" then
 		diceSound(nil)
+		table.insert(diceSent, os.clock())
+		if diceCode then
+			local double = (currentStats.Dice or 1) >= 2
+			showRollAnim(diceCode // 10, if double then diceCode % 10 else nil)
+			table.insert(diceShown, diceCode)
+		end
 	elseif def.Mode == "Chain" then
 		toolSound(def, nil)
 		-- the chip leaves the hand (Lancio), flies (same ray as the server) and comes back (Ritorno); the waves come
@@ -1396,10 +1446,11 @@ toolFx.OnClientEvent:Connect(function(kind: unknown, who: unknown, id: unknown, 
 		local roll = if typeof(d.Roll) == "number" then math.clamp(math.floor(d.Roll), 1, 6) else 1
 		local roll2: number? = if typeof(d.Roll2) == "number" then math.clamp(math.floor(d.Roll2), 1, 6) else nil
 		if own then
-			showOwnRoll(roll, roll2)
-			play(viewPlayer, "Roll_" .. roll)
-			if roll2 then
-				play(view2Player, "Roll_" .. roll2)
+			-- already shown at the click (pre-rolled pair); shown now only if it was not known then or differs
+			local shown = table.remove(diceShown, 1)
+			if shown == nil or shown // 10 ~= roll or (roll2 ~= nil and shown % 10 ~= roll2) then
+				table.clear(diceShown)
+				showRollAnim(roll, roll2)
 			end
 		else
 			showRoll(heldPart(grabber, "Handle"), roll, roll2)

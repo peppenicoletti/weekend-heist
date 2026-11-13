@@ -8,11 +8,12 @@
 
 local ToolShapes = {}
 
--- grabbable items (attribute Grabbable, a numeric Slot) whose bounds touch the ball
-function ToolShapes.GrabbableIn(centre: Vector3, radius: number, overlap: OverlapParams): { BasePart }
+-- grabbable items (attribute Grabbable, a numeric Slot) whose bounds touch the ball; anyState: every item with a Slot,
+-- grabbable or not (the server checks a client's predicted picks against the whole shape, Agent A 2026-11-13)
+function ToolShapes.GrabbableIn(centre: Vector3, radius: number, overlap: OverlapParams, anyState: boolean?): { BasePart }
 	local list = {}
 	for _, p in workspace:GetPartBoundsInRadius(centre, radius, overlap) do
-		if p:GetAttribute("Grabbable") == true and typeof(p:GetAttribute("Slot")) == "number" then
+		if (anyState or p:GetAttribute("Grabbable") == true) and typeof(p:GetAttribute("Slot")) == "number" then
 			table.insert(list, p)
 		end
 	end
@@ -42,12 +43,14 @@ end
 -- The parts a shape covers (best first) and, for aimed shapes, the point on the pile.
 -- shape: ToolDef.Shape; s: the tool's stats (ToolConfig.StatsFor); eye: the head position; aim: the unit look
 -- direction; rootCF: the character root's CFrame; overlap / pileRay: queries that include only the mountain.
-function ToolShapes.Select(shape: string, s: { [string]: number }, eye: Vector3, aim: Vector3, rootCF: CFrame, overlap: OverlapParams, pileRay: RaycastParams): ({ BasePart }, Vector3?)
+-- point: for "Scoop", the point on the pile to centre on instead of casting the aim (the server passes the client's,
+-- Agent A 2026-11-13: while takes are on their way the two sides' piles differ under the aim).
+function ToolShapes.Select(shape: string, s: { [string]: number }, eye: Vector3, aim: Vector3, rootCF: CFrame, overlap: OverlapParams, pileRay: RaycastParams, anyState: boolean?, point: Vector3?): ({ BasePart }, Vector3?)
 	local picks: { Pick } = {}
 	if shape == "Box" then
 		local frame = CFrame.lookAt(eye, eye + aim)
 		local reach, halfW, halfH = s.Reach, s.Width / 2, s.Height / 2
-		for _, p in ToolShapes.GrabbableIn(eye + aim * (reach / 2), math.sqrt((reach / 2) ^ 2 + halfW ^ 2 + halfH ^ 2), overlap) do
+		for _, p in ToolShapes.GrabbableIn(eye + aim * (reach / 2), math.sqrt((reach / 2) ^ 2 + halfW ^ 2 + halfH ^ 2), overlap, anyState) do
 			local l = frame:PointToObjectSpace(p.Position)
 			local f = -l.Z
 			if f >= 0 and f <= reach and math.abs(l.X) <= halfW and math.abs(l.Y) <= halfH then
@@ -56,18 +59,22 @@ function ToolShapes.Select(shape: string, s: { [string]: number }, eye: Vector3,
 		end
 		return ordered(picks), nil
 	elseif shape == "Scoop" then
-		local hit = workspace:Raycast(eye, aim * s.Reach, pileRay)
-		if not hit then
-			return {}, nil
+		local at = point
+		if not at then
+			local hit = workspace:Raycast(eye, aim * s.Reach, pileRay)
+			if not hit then
+				return {}, nil
+			end
+			at = hit.Position
 		end
-		local at = hit.Position
-		for _, p in ToolShapes.GrabbableIn(at, s.Radius, overlap) do
-			local d = (p.Position - at).Magnitude
+		local centre = at :: Vector3
+		for _, p in ToolShapes.GrabbableIn(centre, s.Radius, overlap, anyState) do
+			local d = (p.Position - centre).Magnitude
 			if d <= s.Radius then
 				table.insert(picks, pick(p, d))
 			end
 		end
-		return ordered(picks), at
+		return ordered(picks), centre
 	elseif shape == "Strip" then
 		local flat = Vector3.new(aim.X, 0, aim.Z)
 		if flat.Magnitude < 0.2 then
@@ -77,7 +84,7 @@ function ToolShapes.Select(shape: string, s: { [string]: number }, eye: Vector3,
 		local frame = CFrame.lookAt(eye, eye + flat)
 		local len, halfW, down, up = s.Reach, s.Width / 2, s.Down, s.Up
 		local centre = eye + flat * (len / 2) + Vector3.new(0, (up - down) / 2, 0)
-		for _, p in ToolShapes.GrabbableIn(centre, math.sqrt((len / 2) ^ 2 + halfW ^ 2 + ((up + down) / 2) ^ 2), overlap) do
+		for _, p in ToolShapes.GrabbableIn(centre, math.sqrt((len / 2) ^ 2 + halfW ^ 2 + ((up + down) / 2) ^ 2), overlap, anyState) do
 			local l = frame:PointToObjectSpace(p.Position)
 			local f = -l.Z
 			if f >= 0 and f <= len and math.abs(l.X) <= halfW and l.Y >= -down and l.Y <= up then
@@ -90,7 +97,7 @@ function ToolShapes.Select(shape: string, s: { [string]: number }, eye: Vector3,
 		-- the smallest simple sphere that holds the whole cone (Agent A, 2026-11-13, performance audit): centred half way
 		-- along the aim, reaching the apex and the far rim
 		local queryRadius = s.Reach * math.sqrt(math.max(0.25, 1.25 - cosA)) + 0.01
-		for _, p in ToolShapes.GrabbableIn(eye + aim * (s.Reach / 2), queryRadius, overlap) do
+		for _, p in ToolShapes.GrabbableIn(eye + aim * (s.Reach / 2), queryRadius, overlap, anyState) do
 			local v = p.Position - eye
 			local d = v.Magnitude
 			if d > 0.01 and d <= s.Reach and aim:Dot(v / d) >= cosA then
@@ -100,7 +107,7 @@ function ToolShapes.Select(shape: string, s: { [string]: number }, eye: Vector3,
 		return ordered(picks), nil
 	elseif shape == "Around" then
 		local c = rootCF.Position
-		for _, p in ToolShapes.GrabbableIn(c, s.Radius, overlap) do
+		for _, p in ToolShapes.GrabbableIn(c, s.Radius, overlap, anyState) do
 			local d = (p.Position - c).Magnitude
 			if d <= s.Radius then
 				table.insert(picks, pick(p, d))

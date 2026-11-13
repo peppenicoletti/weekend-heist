@@ -1,6 +1,8 @@
 --!strict
 -- Server-authoritative money accounting and per-player economy.
 -- Invariant: Vault + Carried + InMachines + Burned == Total. Only Burned counts towards the goal.
+-- The same split is also published in items (TotalItems, VaultItems, CarriedItems, ItemsInMachines, BurnedItems; a
+-- bundle, a gold bar and a diamond count one each). The HUD shows those (user 2026-11-13: the vault in items, not $).
 -- Shared state is mirrored to attributes on ReplicatedStorage.LoopState (created at runtime);
 -- player state is mirrored to player attributes BagMoney, BagLevel, BagCapacity, Tokens.
 
@@ -41,6 +43,9 @@ local vault = 0
 local inMachines = 0
 local burned = 0
 local completed = false
+local totalItems = 0 -- items in the full mountain (Init)
+local vaultItems = 0 -- items still on the mountain (VaultSystem pushes it)
+local machineItems = 0 -- items still inside the machines, as their own counters show them (MachineSystem pushes it)
 
 local playerData: { [Player]: PlayerData } = {}
 local stateFolder: Folder? = nil
@@ -54,6 +59,16 @@ local function carried(): number
 	local sum = 0
 	for _, data in playerData do
 		sum += data.Bag
+	end
+	return sum
+end
+
+local function carriedItems(): number
+	local sum = 0
+	for _, data in playerData do
+		for _, n in data.Items do
+			sum += n
+		end
 	end
 	return sum
 end
@@ -153,11 +168,21 @@ local function publishShared()
 	folder:SetAttribute("InMachines", inMachines)
 	folder:SetAttribute("Burned", burned)
 	folder:SetAttribute("Completed", completed)
+	-- in items; burned items are what is left over, so the four always add up to the total
+	local carriedNow = carriedItems()
+	folder:SetAttribute("TotalItems", totalItems)
+	folder:SetAttribute("VaultItems", vaultItems)
+	folder:SetAttribute("CarriedItems", carriedNow)
+	folder:SetAttribute("ItemsInMachines", machineItems)
+	folder:SetAttribute("BurnedItems", math.max(0, totalItems - vaultItems - carriedNow - machineItems))
 end
 
-function LoopState.Init(totalMoney: number)
+-- totalMoney and totalItems: what VaultSystem.Init built (its two return values)
+function LoopState.Init(totalMoney: number, totalItemCount: number?)
 	total = totalMoney
 	vault = totalMoney
+	totalItems = totalItemCount or 0
+	vaultItems = totalItems
 	local folder = Instance.new("Folder")
 	folder.Name = "LoopState"
 	stateFolder = folder
@@ -185,18 +210,19 @@ function LoopState.AddPlayer(player: Player)
 end
 
 -- Money still in a leaving player's bag goes back to the vault, so it is never lost unburned.
--- Returns the amount returned (the caller puts the matching bundles back on the mountain).
-function LoopState.RemovePlayer(player: Player): number
+-- Returns the amount returned and the bag's items by kind (the caller puts those items back on the mountain).
+function LoopState.RemovePlayer(player: Player): (number, { [string]: number })
 	local data = playerData[player]
 	if not data then
-		return 0
+		return 0, {}
 	end
 	local returned = data.Bag
+	local returnedItems = table.clone(data.Items)
 	vault += returned
 	playerData[player] = nil
 	published[player] = nil
 	dirty = true
-	return returned
+	return returned, returnedItems
 end
 
 function LoopState.GetPlayer(player: Player): PlayerData?
@@ -236,6 +262,21 @@ end
 
 function LoopState.GetTotal(): number
 	return total
+end
+
+-- item counts pushed by the systems that own them (Agent A, 2026-11-13: the vault bar counts items)
+function LoopState.SetVaultItems(n: number)
+	if n ~= vaultItems then
+		vaultItems = n
+		dirty = true
+	end
+end
+
+function LoopState.SetItemsInMachines(n: number)
+	if n ~= machineItems then
+		machineItems = n
+		dirty = true
+	end
 end
 
 function LoopState.IsCompleted(): boolean

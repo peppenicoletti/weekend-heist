@@ -3,13 +3,17 @@
 -- First person (StarterPlayer.CameraMode = LockFirstPerson): aim is the screen centre (HUD dot);
 -- on touch, a tap aims at the tapped point. No highlight on the target.
 -- The bundle taken is the grabbable one in reach (GrabRange from the head) closest to the aim
--- direction (within AIM_CONE degrees), slightly preferring near ones. The server validates everything.
+-- direction (within AIM_CONE degrees), slightly preferring near ones. With none in the cone, it is the takeable one
+-- nearest to the point of the pile the aim hits (user 2026-11-13: at the bottom of a hole, the rim). The server validates
+-- everything.
 -- Input: click or E (hold to keep grabbing), gamepad R2 / X, touch tap.
 --
 -- Feel (own grabs): each bundle pops off the pile and is sucked into the bottom of the view, spinning
 -- and shrinking; on arrival a coin clink plays whose pitch climbs a pentatonic ladder while grabs
 -- keep coming (combo), the bag panel punches and a "+N" counter (bag spots added) pops just above the bag numbers.
--- A paper rustle (round robin, pitch jitter) plays when the server confirms the grab.
+-- A paper snap (round robin, pitch jitter) plays for each bundle as it leaves the pile: a grab of up to 4 items snaps
+-- 0.1 s apart, a bigger batch (the tools) riffles one snap per banknote over its flight; the clinks of a burst of
+-- landings follow each other instead of being dropped (user 2026-11-13: every tool sounds like the Hand).
 -- Other players: their bundles fly to their character with a quieter 3D rustle.
 -- Sounds live in ReplicatedStorage.Assets.Sounds (GrabRustle1..4, GrabClink, CoinCascade; attribute Source =
 -- origin/licence). Every 10th bundle of a combo also plays a coin cascade. Empty ids are skipped.
@@ -27,12 +31,24 @@ local AIM_CONE = 12 -- degrees
 local DISTANCE_WEIGHT = 0.4 -- degrees of aim error one stud of distance is worth
 local FLY_TIME = 0.42 -- seconds from the pile to the view
 local STAGGER = 0.045 -- seconds between bundles of one multi-grab
-local MAX_FLYERS = 16
+-- Every banknote flies (user 2026-11-13: with the dice, the rake and the magnet some skipped their animation). A big
+-- batch (tools) launches within SPREAD_MAX; past MAX_FLYERS in the air the oldest hurry (RUSH times faster) instead of
+-- vanishing; only past HARD_FLYERS, a safety net, do the oldest finish at once.
+local SPREAD_MAX = 0.3
+local MAX_FLYERS = 140
+local HARD_FLYERS = 240
+local RUSH = 5
+local function staggerFor(count: number): number
+	return if count > 1 then math.min(STAGGER, SPREAD_MAX / (count - 1)) else 0
+end
 local COMBO_RESET = 0.9 -- seconds without arrivals before the combo resets
 local LADDER = { 0, 2, 4, 7, 9 } -- semitones (major pentatonic); then it sparkles on the top notes
 local TOP_NOTES = { 4, 7, 9 }
 local CASCADE_EVERY = 10 -- a coin cascade rewards every 10th bundle of a combo
 local TINK_GAP = 0.035 -- minimum seconds between two tinks
+-- a burst of landings (a tool's big batch) clinks one after another, about TINK_GAP apart, each at most TINK_LAG after
+-- its banknote landed; past that it is skipped, so the sound stays in time (user 2026-11-13: a sound for every banknote)
+local TINK_LAG = 0.25
 
 local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera
@@ -53,6 +69,10 @@ local mountain = workspace:WaitForChild("Casino"):WaitForChild("Vault"):WaitForC
 local overlapParams = OverlapParams.new()
 overlapParams.FilterType = Enum.RaycastFilterType.Include
 overlapParams.FilterDescendantsInstances = { mountain }
+local pileRayParams = RaycastParams.new() -- the aim ray against the pile (fallback target, see findTarget)
+pileRayParams.FilterType = Enum.RaycastFilterType.Include
+pileRayParams.FilterDescendantsInstances = { mountain }
+local FALLBACK_RADIUS = 3 -- studs around the aimed point searched when nothing takeable is in the aim cone
 
 ----------------------------------------------------------------------------------------------------
 -- Targeting and input
@@ -95,6 +115,7 @@ type Flyer = {
 	Live: boolean, -- still in the air
 	Confirmed: boolean, -- the server took this item (a predicted flyer waits for its answer)
 	Counted: boolean, -- already added to the "+N"
+	Rush: boolean?, -- hurried because many are in the air (it still flies, faster)
 }
 type Request = { T: number, Parts: { BasePart } }
 local predicted: { [BasePart]: { T: number, CF: CFrame, Kind: string, Flyer: Flyer? } } = {}
@@ -125,6 +146,23 @@ local function findTarget(screenPoint: Vector2): BasePart?
 				local score = math.deg(math.acos(math.clamp(dot, -1, 1))) + DISTANCE_WEIGHT * (part.Position - eye).Magnitude
 				if score < bestScore then
 					best, bestScore = part :: BasePart, score
+				end
+			end
+		end
+	end
+	if best then
+		return best
+	end
+	-- nothing takeable in the cone (the bottom of a hole, or items that hold others up): if the aim hits the pile, take the
+	-- takeable item nearest to that point, so digging down takes from the rim instead (user 2026-11-13)
+	local hit = workspace:Raycast(ray.Origin, ray.Direction.Unit * (reach + 4), pileRayParams)
+	if hit then
+		local bestDistance = FALLBACK_RADIUS
+		for _, part in workspace:GetPartBoundsInRadius(hit.Position, FALLBACK_RADIUS, overlapParams) do
+			if part:GetAttribute("Grabbable") == true and not predicted[part :: BasePart] and (part.Position - eye).Magnitude <= reach then
+				local d = (part.Position - hit.Position).Magnitude
+				if d < bestDistance then
+					best, bestDistance = part :: BasePart, d
 				end
 			end
 		end
@@ -292,7 +330,7 @@ for i = 1, 4 do
 end
 local rustleVoices: { { Sound } } = {}
 for i, s in rustles do
-	rustleVoices[i] = makeVoices(s, 2)
+	rustleVoices[i] = makeVoices(s, 3)
 end
 local tinkSource = soundsFolder:FindFirstChild("GrabClink")
 local tinkVoices: { Sound } = if tinkSource and hasId(tinkSource) then makeVoices(tinkSource :: Sound, 6) else {}
@@ -326,8 +364,14 @@ local lastRustleVoice: Sound? = nil
 local RUSTLE_CHOKE = 0.12 -- seconds: the previous rustle fades out when a new one starts
 -- multi-item grabs (user 2026-11-12): one snap per item, in quick succession ("snap-snap"), each a touch higher
 local RUSTLE_GAP = 0.1 -- seconds between the snaps of one grab
-local RUSTLE_MAX = 4 -- at most this many snaps per grab
-local function playRustle(step: number?)
+local RUSTLE_MAX = 4 -- a grab of up to this many items keeps the snap-snap above
+-- Every tool (user 2026-11-13): a bigger batch also snaps once per banknote, spread over its flight and at least
+-- SNAP_GAP apart, faster when there are many (a money-counter riffle, softer). Riffles that overlap merge into one
+-- stream, and a snap that would come after its batch has landed is skipped, so the sound stays in time.
+local SNAP_GAP = 0.03
+local RIFFLE_VOLUME = 0.5 -- measured: a riffle is then about as loud as the Hand's snaps
+local lastRiffleSnap = 0
+local function playRustle(step: number?, volumeScale: number?)
 	step = step or 1
 	if #rustles == 0 then
 		return
@@ -341,8 +385,9 @@ local function playRustle(step: number?)
 	voiceCursor += 1
 	local voices = rustleVoices[index]
 	local voice = voices[voiceCursor % #voices + 1]
-	voice.PlaybackSpeed = 1 + (step - 1) * 0.05 + (math.random() - 0.5) * 0.06 -- clean snaps: natural pitch, light variation, rising within a grab
-	voice.Volume = (rustles[index] :: Sound).Volume * (0.9 + math.random() * 0.2) * (if step > 1 then 0.9 else 1)
+	-- clean snaps: natural pitch, light variation, rising over the first steps of a grab
+	voice.PlaybackSpeed = 1 + math.min(step - 1, RUSTLE_MAX) * 0.05 + (math.random() - 0.5) * 0.06
+	voice.Volume = (rustles[index] :: Sound).Volume * (0.9 + math.random() * 0.2) * (if step > 1 then 0.9 else 1) * (volumeScale or 1)
 	-- soft choke: fast grabs blend into each other instead of piling up (the snaps of one grab ring out together)
 	local previous = lastRustleVoice
 	if step == 1 and previous and previous ~= voice and previous.IsPlaying then
@@ -357,22 +402,87 @@ local function playRustle(step: number?)
 	voice:Play()
 end
 
+type SnapEntry = { At: number, Until: number, Step: number }
+local snapQueue: { SnapEntry } = {} -- the riffles' snaps, in time order
+-- plays the riffle snap that is due, at least SNAP_GAP after the previous one (every frame; the small margin lets 60 fps
+-- play one every 2 frames). One whose batch has landed is skipped.
+local function drainSnaps()
+	local now = os.clock()
+	while #snapQueue > 0 and snapQueue[1].Until < now do
+		table.remove(snapQueue, 1)
+	end
+	local first = snapQueue[1]
+	if first and first.At <= now and now - lastRiffleSnap >= SNAP_GAP - 0.006 then
+		table.remove(snapQueue, 1)
+		lastRiffleSnap = now
+		playRustle(first.Step, RIFFLE_VOLUME)
+	end
+end
+
+-- the snaps of a batch of `count` items launched over `spread` seconds: the snap-snap of a small grab, or a riffle with
+-- one snap per banknote (see SNAP_GAP). firstStep continues a grab's steps (its items already snapped by the prediction).
+local function playSnaps(count: number, spread: number, firstStep: number?)
+	local base = firstStep or 1
+	if count <= 0 then
+		return
+	end
+	if count <= RUSTLE_MAX then
+		for i = 1, count do
+			if i == 1 then
+				playRustle(base)
+			else
+				task.delay((i - 1) * RUSTLE_GAP, playRustle, base + i - 1)
+			end
+		end
+		return
+	end
+	local now = os.clock()
+	local window = spread + FLY_TIME * 0.8 -- from the first launch to about the last landing
+	local gap = math.clamp(window / count, SNAP_GAP, RUSTLE_GAP)
+	for i = 1, math.min(count, math.floor(window / gap) + 1) do
+		local entry: SnapEntry = { At = now + (i - 1) * gap, Until = now + window, Step = base + i - 1 }
+		local k = #snapQueue
+		while k > 0 and snapQueue[k].At > entry.At do
+			k -= 1
+		end
+		table.insert(snapQueue, k + 1, entry)
+	end
+	drainSnaps() -- the first one now, at the click
+end
+
 local combo = 0
 local lastArrival = 0
 local lastTink = 0
 local tinkCursor = 0
-local function playTink(step: number)
-	local now = os.clock()
-	if #tinkVoices == 0 or now - lastTink < TINK_GAP then
-		return
-	end
-	lastTink = now
+local tinkQueue: { { At: number, Step: number } } = {} -- landings waiting for their clink (TINK_LAG)
+local function soundTink(step: number)
+	lastTink = os.clock()
 	local semitones = if step <= #LADDER then LADDER[step] else TOP_NOTES[math.random(1, #TOP_NOTES)]
 	tinkCursor += 1
 	local voice = tinkVoices[tinkCursor % #tinkVoices + 1]
 	voice.PlaybackSpeed = 2 ^ (semitones / 12)
 	voice.TimePosition = if voice.PlaybackRegionsEnabled then voice.PlaybackRegion.Min else 0
 	voice:Play()
+end
+local function playTink(step: number)
+	if #tinkVoices == 0 then
+		return
+	end
+	if #tinkQueue == 0 and os.clock() - lastTink >= TINK_GAP then
+		soundTink(step)
+	else
+		table.insert(tinkQueue, { At = os.clock(), Step = step })
+	end
+end
+-- the clinks of a burst, one after another (every frame; the small margin lets 60 fps play one every 2 frames)
+local function drainTinks()
+	local now = os.clock()
+	while #tinkQueue > 0 and now - tinkQueue[1].At > TINK_LAG do
+		table.remove(tinkQueue, 1) -- too late for its banknote: skipped
+	end
+	if #tinkQueue > 0 and now - lastTink >= TINK_GAP - 0.006 then
+		soundTink((table.remove(tinkQueue, 1) :: { At: number, Step: number }).Step)
+	end
 end
 
 -- Gold bar: a heavy, lower clink plus a coin cascade, every time (it is rare and worth more).
@@ -570,6 +680,8 @@ local function mergeSession()
 	glide:Play()
 end
 RunService.Heartbeat:Connect(function()
+	drainSnaps()
+	drainTinks()
 	if #countQueue > 0 and os.clock() - lastDrip >= COUNT_DRIP then
 		lastDrip = os.clock()
 		addCombo(table.remove(countQueue, 1) :: string)
@@ -641,14 +753,26 @@ local function dropFlyer(f: Flyer)
 end
 
 local function spawnFlyer(start: CFrame, delay: number, own: boolean, target: BasePart?, kind: string, confirmed: boolean?): Flyer
-	if #flyers >= MAX_FLYERS then
-		-- too many in the air: finish the oldest immediately
+	if #flyers >= HARD_FLYERS then
+		-- safety net only: finish the oldest immediately
 		local oldest = table.remove(flyers, 1)
 		if oldest then
 			dropFlyer(oldest)
 			if oldest.Own then
 				onArrival(oldest.CountKind, oldest.Confirmed)
 				oldest.Counted = oldest.Confirmed
+			end
+		end
+	elseif #flyers >= MAX_FLYERS then
+		-- many in the air: the oldest few hurry up (they still fly, just faster)
+		local hurried = 0
+		for _, f in flyers do
+			if not f.Rush then
+				f.Rush = true
+				hurried += 1
+				if hurried >= 4 then
+					break
+				end
 			end
 		end
 	end
@@ -702,10 +826,11 @@ RunService.RenderStepped:Connect(function(dt)
 	while i <= #flyers do
 		local f = flyers[i]
 		local done = false
+		local step = if f.Rush then dt * RUSH else dt
 		if f.Delay > 0 then
-			f.Delay -= dt
+			f.Delay -= step
 		else
-			f.Elapsed += dt
+			f.Elapsed += step
 			local t = math.clamp(f.Elapsed / FLY_TIME, 0, 1)
 			local startPos = f.Start.Position
 			local endPos: Vector3
@@ -748,17 +873,14 @@ predictGrab = function(parts: { BasePart }, requestId: number?)
 	if requestId then
 		requests[requestId] = { T = now, Parts = parts }
 	end
+	local stagger = staggerFor(#parts)
 	for index, part in parts do
 		local kind = partKind(part)
 		part.LocalTransparencyModifier = 1
-		local flyer = spawnFlyer(part.CFrame, (index - 1) * STAGGER, true, if root and root:IsA("BasePart") then root else nil, kind, false)
+		local flyer = spawnFlyer(part.CFrame, (index - 1) * stagger, true, if root and root:IsA("BasePart") then root else nil, kind, false)
 		predicted[part] = { T = now, CF = part.CFrame, Kind = kind, Flyer = flyer }
-		if index == 1 then
-			playRustle(1)
-		elseif index <= RUSTLE_MAX then
-			task.delay((index - 1) * RUSTLE_GAP, playRustle, index)
-		end
 	end
+	playSnaps(#parts, stagger * (#parts - 1)) -- a snap per banknote (user 2026-11-13, every tool)
 end
 
 -- Tools predict their pickups here too (Agent A, 2026-11-13, user: the money must fly at the click with every tool).
@@ -937,32 +1059,36 @@ grabFx.OnClientEvent:Connect(function(grabber: Player, cframes: { CFrame }, kind
 				end
 			end
 		end
-		-- snaps already played by the prediction are not repeated
+		-- snaps already played by the prediction are not repeated: one for each other item (playSnaps)
 		local matched = 0
 		for _ in already do
 			matched += 1
 		end
-		local snaps = math.min(#cframes, RUSTLE_MAX)
-		for step = matched + 1, snaps do
-			if step == matched + 1 and matched == 0 then
-				playRustle(step)
-			else
-				task.delay((step - matched - 1) * RUSTLE_GAP, playRustle, step)
-			end
-		end
+		local fresh = #cframes - matched
+		playSnaps(fresh, staggerFor(fresh) * math.max(fresh - 1, 0), matched + 1)
 	elseif #cframes > 0 and root and root:IsA("BasePart") then
 		playRemoteRustle(root)
 	else
 		return
 	end
+	-- every own item flies (user 2026-11-13: dice rolls are mostly answered here); other players' (old path) at most 10
+	local fresh = 0
+	for index in cframes do
+		if not already[index] then
+			fresh += 1
+		end
+	end
+	local stagger = staggerFor(fresh)
+	local launched = 0
 	for index, cf in cframes do
-		if typeof(cf) ~= "CFrame" or index > 10 then
+		if typeof(cf) ~= "CFrame" or (not own and index > 10) then
 			break
 		end
 		local raw = if typeof(kinds) == "table" then kinds[index] else nil
 		local kind = if raw == "Gold" or raw == "Diamond" then raw else "Cash"
 		if not already[index] then
-			spawnFlyer(cf, (index - 1) * STAGGER, own, if root and root:IsA("BasePart") then root else nil, kind)
+			spawnFlyer(cf, launched * stagger, own, if root and root:IsA("BasePart") then root else nil, kind)
+			launched += 1
 		end
 	end
 end)

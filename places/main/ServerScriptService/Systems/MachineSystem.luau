@@ -43,6 +43,15 @@ type Machine = {
 
 local machines: { [Model]: Machine } = {}
 
+-- what all machines show above them (ItemsLeft), summed for the vault bar, which counts items (Agent A, 2026-11-13)
+local function pushItemsInMachines()
+	local n = 0
+	for _, m in machines do
+		n += (m.Model:GetAttribute("ItemsLeft") :: number?) or 0
+	end
+	LoopState.SetItemsInMachines(n)
+end
+
 local function formatNumber(n: number): string
 	local s = tostring(math.floor(n))
 	local formatted = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
@@ -128,6 +137,7 @@ function MachineSystem.DepositInto(player: Player, model: Model, quiet: boolean?
 		machine.Model:SetAttribute("ItemsLeft", itemsLeft(machine))
 		machine.Model:SetAttribute("Burning", true)
 		refreshLabel(machine)
+		pushItemsInMachines()
 	end
 	return moved, items
 end
@@ -212,6 +222,7 @@ function MachineSystem.Step(dt: number)
 			end
 		end
 	end
+	pushItemsInMachines()
 end
 
 return MachineSystem

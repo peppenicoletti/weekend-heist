@@ -33,11 +33,15 @@ local STREAM_TICK = 0.1 -- seconds between two takes of a stream tool
 local PRESS_EARLY = 0.25 -- a tap this early still pulses once the cooldown ends
 local AIM_TIMEOUT = 2.5 -- a held button with no aim update for this long is released (client gone / frozen)
 local MAX_EVENTS = 40 -- ToolUse events accepted per player per second
-local BATCH = 10 -- GrabFx items per event (MountainGrab draws at most 10)
+-- GrabFx items per event. A pulse's whole take goes in its first message, so MountainGrab can reuse the predicted flyers
+-- for any items the server swapped instead of launching new ones (Agent A, 2026-11-13; MountainGrab now draws them all)
+local BATCH = 64
 local BATCH_GAP = 0.07
 local EYE_TOLERANCE = 12 -- studs: the client's head position may be this far from the server's (latency while moving;
 -- a character is client-owned, so this adds no reach a cheat would not already have by moving it)
 local PULSE_EARLY = 0.2 -- s: a client pulse may arrive this much before the cooldown ends (network jitter)
+local PULSE_SLACK = 0.4 -- s: a pulse that arrives late does not push the next ones back (jitter bunches them; Agent A)
+local SHAPE_SLACK = 0.5 -- studs: a client's predicted picks are checked against the shape this much larger (Agent A)
 local MAX_PICKS = 64 -- slot ids accepted per message
 local WANT_FRESH = 0.4 -- s: a stream whose client sent picks this recently is taken from those picks only
 local STREAM_DEBT = 2 -- items a predicting stream may take ahead of its credit (the client's first item flies at the press)
@@ -60,6 +64,8 @@ type State = {
 	Eye: Vector3?, -- the client's head position when it last sent one (client prediction)
 	EyeAt: number,
 	WantAt: number, -- when the client last sent stream picks (or pressed)
+	DiceRolls: { number }, -- the next pre-rolled pairs (r1 * 10 + r2), oldest first
+	DiceIndex: number, -- how many pairs this player has used (+1)
 }
 
 local ToolSystem = {}
@@ -72,6 +78,29 @@ overlap.FilterType = Enum.RaycastFilterType.Include
 local pileRay = RaycastParams.new()
 pileRay.FilterType = Enum.RaycastFilterType.Include
 local rng = Random.new()
+
+-- Pre-rolled dice (Agent A, 2026-11-13, user: the double die looked choppy, its roll only showed with the server's
+-- answer). The server rolls ahead and tells the owner the next DICE_AHEAD pairs (player attributes DiceNext, numbers
+-- r1 * 10 + r2, and DiceIndex). The client shows that roll and flies all its items at the click; the server then uses
+-- the same pair. Knowing the next rolls gives no edge: every pulse takes the next one in order.
+local DICE_AHEAD = 12
+local function fillDice(st: State)
+	while #st.DiceRolls < DICE_AHEAD do
+		table.insert(st.DiceRolls, rng:NextInteger(1, 6) * 10 + rng:NextInteger(1, 6))
+	end
+end
+local function publishDice(player: Player, st: State)
+	player:SetAttribute("DiceNext", table.concat(st.DiceRolls, " "))
+	player:SetAttribute("DiceIndex", st.DiceIndex)
+end
+local function takeDice(player: Player, st: State): number
+	fillDice(st)
+	local code = table.remove(st.DiceRolls, 1) :: number
+	st.DiceIndex += 1
+	fillDice(st)
+	publishDice(player, st)
+	return code
+end
 
 -- A tool's stats with this player's upgrade levels (user 2026-11-13: every tool can be upgraded). The levels live in
 -- LoopState (bought through A's UpgradeSystem, ladders from ToolConfig merged into LoopConfig). In Studio the
@@ -238,8 +267,24 @@ end
 
 -- returns the slot ids (best first) and, for aimed shapes, the point on the pile. The shapes live in
 -- Shared.Tools.ToolShapes since 2026-11-13 (Agent A), shared with the client's prediction.
-local function selectArea(def: ToolConfig.ToolDef, s: { [string]: number }, eye: Vector3, aim: Vector3, root: BasePart): ({ number }, Vector3?)
-	local parts, at = ToolShapes.Select(def.Shape, s, eye, aim, root.CFrame, overlap, pileRay)
+-- anyState: every item of the shape, grabbable or not, the shape SHAPE_SLACK larger (to check a client's predicted
+-- picks, Agent A 2026-11-13). shift: moves the root to the client's (see pulse); point: a "Scoop"'s point on the pile
+-- (anchorFor)
+local function selectArea(def: ToolConfig.ToolDef, s: { [string]: number }, eye: Vector3, aim: Vector3, root: BasePart, anyState: boolean?, shift: Vector3?, point: Vector3?): ({ number }, Vector3?)
+	local stats = s
+	if anyState then
+		stats = table.clone(s)
+		for _, k in { "Reach", "Radius", "Width", "Height", "Down", "Up" } do
+			if stats[k] then
+				stats[k] += SHAPE_SLACK
+			end
+		end
+		if stats.Angle then
+			stats.Angle += 2
+		end
+	end
+	local rootCF = if shift then root.CFrame + shift else root.CFrame
+	local parts, at = ToolShapes.Select(def.Shape, stats, eye, aim, rootCF, overlap, pileRay, anyState, point)
 	local ids = table.create(#parts)
 	for i, p in parts do
 		ids[i] = p:GetAttribute("Slot") :: number
@@ -256,11 +301,26 @@ local function eyeFor(st: State, serverEye: Vector3): Vector3
 	return serverEye
 end
 
--- the client's picks that the server's selection also covers, in the client's order; with fill, the rest of the
--- server's selection follows. Returns the order and how many of the client's picks lead it.
-local function preferPicks(picks: { number }?, ids: { number }, fill: boolean): ({ number }, number)
+-- where the client's "Scoop" aim hit its pile, if that lies on the client's aim within reach (Agent A, 2026-11-13): while
+-- takes are on their way the pile under the aim is lower on the server, so its own cast lands elsewhere
+local function anchorFor(def: ToolConfig.ToolDef, s: { [string]: number }, eye: Vector3, aim: Vector3, point: Vector3?): Vector3?
+	if def.Shape ~= "Scoop" or not point then
+		return nil
+	end
+	local v = point - eye
+	local t = v:Dot(aim)
+	if t ~= t or t < 0 or t > (s.Reach or 0) + SHAPE_SLACK or (v - aim * t).Magnitude > 0.5 then
+		return nil
+	end
+	return point
+end
+
+-- the client's picks that lie in the shape (shapeIds: grabbable or not, Agent A 2026-11-13), in the client's order; with
+-- fill, the rest of the server's grabbable selection (ids) follows. Returns the order and how many of the client's
+-- picks lead it (VaultSystem.TakeSlots gives those the benefit of a lock it could not know about yet).
+local function preferPicks(picks: { number }?, shapeIds: { number }, ids: { number }, fill: boolean): ({ number }, number)
 	local inArea: { [number]: boolean } = {}
-	for _, id in ids do
+	for _, id in shapeIds do
 		inArea[id] = true
 	end
 	local order: { number } = {}
@@ -280,6 +340,14 @@ local function preferPicks(picks: { number }?, ids: { number }, fill: boolean): 
 		end
 	end
 	return order, lead
+end
+
+local function predictedSet(order: { number }, lead: number): { [number]: boolean }
+	local set: { [number]: boolean } = {}
+	for i = 1, lead do
+		set[order[i]] = true
+	end
+	return set
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -422,7 +490,7 @@ local function throwChip(player: Player, st: State, def: ToolConfig.ToolDef, s: 
 	end
 end
 
-local function pulse(player: Player, st: State, def: ToolConfig.ToolDef, s: { [string]: number }, picks: { number }?, requestId: number?)
+local function pulse(player: Player, st: State, def: ToolConfig.ToolDef, s: { [string]: number }, picks: { number }?, requestId: number?, point: Vector3?)
 	local serverEye, root = body(player)
 	if not serverEye or not root or LoopState.IsCompleted() then
 		refusePicks(player, requestId)
@@ -446,25 +514,34 @@ local function pulse(player: Player, st: State, def: ToolConfig.ToolDef, s: { [s
 	local roll2: number? = nil
 	local count = s.Items or 1
 	if def.Mode == "Dice" then
-		roll = rng:NextInteger(1, 6)
+		-- the next pre-rolled pair: the one the client already showed at the click (Agent A, 2026-11-13)
+		local code = takeDice(player, st)
+		roll = code // 10
 		local pips = roll :: number
 		-- DOUBLE DIE (user 2026-11-13): two dice roll together and their pips add up (2-12)
 		if (s.Dice or 1) >= 2 then
-			roll2 = rng:NextInteger(1, 6)
+			roll2 = code % 10
 			pips += roll2 :: number
 		end
 		count = math.max(1, math.floor(pips * s.PerPip * s.Multiplier + 0.5))
 	end
 	local full = bagFull(player, st)
-	local ids, at = selectArea(def, s, eye, st.Aim, root)
-	-- the client's predicted picks first (those the selection covers), then the server's own, up to the same count
-	local order, lead = preferPicks(picks, ids, true)
-	local taken, kinds = {}, {}
+	-- the shape where the client predicted it (Agent A, 2026-11-13): around its root (moved like its eye) and at its point
+	-- on the pile
+	local shift = eye - serverEye
+	local anchor = anchorFor(def, s, eye, st.Aim, point)
+	local ids, at = selectArea(def, s, eye, st.Aim, root, nil, shift, anchor)
+	-- the client's predicted picks first (those in the shape, even if locked since the client saw them), then the server's
+	-- own, up to the same count
+	local shape = if picks and #picks > 0 then selectArea(def, s, eye, st.Aim, root, true, shift, anchor) else ids
+	local order, lead = preferPicks(picks, shape, ids, true)
+	local taken, kinds, slid = {}, {}, 0
 	if not full then
-		taken, kinds = VaultSystem.TakeSlots(player, order, count)
+		taken, kinds, slid = VaultSystem.TakeSlots(player, order, count, predictedSet(order, lead))
 	end
 	if #taken > 0 then
-		sendPickups(player, taken, kinds, requestId, lead)
+		-- the predicted items and what slid along with them (listed right after them) go in the first message (Agent A)
+		sendPickups(player, taken, kinds, requestId, lead + slid)
 	else
 		refusePicks(player, requestId)
 	end
@@ -477,7 +554,7 @@ end
 
 -- a pulse the client asked for ("Pulse": its local pulse fired, with its predicted picks). Same cooldown as before; a
 -- request may come PULSE_EARLY early (jitter), and the next one is due a full cooldown after this one's slot.
-local function pulseRequest(player: Player, st: State, picks: { number }?, requestId: number?)
+local function pulseRequest(player: Player, st: State, picks: { number }?, requestId: number?, point: Vector3?)
 	local id = LoopState.GetTool(player)
 	local def = ToolConfig.ById[id]
 	local now = os.clock()
@@ -486,8 +563,9 @@ local function pulseRequest(player: Player, st: State, picks: { number }?, reque
 		return
 	end
 	local s = statsFor(player, id)
-	st.NextPulse = math.max(now, st.NextPulse) + (s.Cooldown or s.Interval or 1)
-	pulse(player, st, def, s, picks, requestId)
+	-- a late pulse (network jitter) does not push the next ones back: they may arrive bunched (Agent A, 2026-11-13)
+	st.NextPulse = math.max(now - PULSE_SLACK, st.NextPulse) + (s.Cooldown or s.Interval or 1)
+	pulse(player, st, def, s, picks, requestId, point)
 end
 
 local function streamTick(player: Player, st: State, def: ToolConfig.ToolDef, s: { [string]: number }, dt: number, now: number)
@@ -540,14 +618,15 @@ local function streamWant(player: Player, st: State, picks: { number }?)
 		return
 	end
 	local s = statsFor(player, id)
-	local ids = selectArea(def, s, eyeFor(st, serverEye), st.Aim, root)
-	local order = preferPicks(picks, ids, false)
+	local eye = eyeFor(st, serverEye)
+	local ids = selectArea(def, s, eye, st.Aim, root)
+	local order = preferPicks(picks, selectArea(def, s, eye, st.Aim, root, true), ids, false)
 	if #order == 0 then
 		return
 	end
-	local taken, kinds = VaultSystem.TakeSlots(player, order, n)
+	local taken, kinds, slid = VaultSystem.TakeSlots(player, order, n, predictedSet(order, #order))
 	if #taken > 0 then
-		st.Credit -= #taken
+		st.Credit -= #taken - slid -- what slid along with a predicted item is not charged (Agent A, 2026-11-13)
 		sendPickups(player, taken, kinds)
 	end
 end
@@ -579,9 +658,12 @@ function ToolSystem.AddPlayer(player: Player)
 	local st: State = {
 		Owned = {}, Levels = {}, Holding = false, Pending = false, Aim = Vector3.new(0, 0, -1), LastAim = 0,
 		NextPulse = 0, Credit = 0, TickAt = 0, LastFull = 0, Events = 0, WindowAt = 0, Streaming = false, Held = {}, EyeAt = 0, WantAt = 0,
+		DiceRolls = {}, DiceIndex = 1,
 	}
 	states[player] = st
 	publish(player, st)
+	fillDice(st)
+	publishDice(player, st)
 	player:SetAttribute("ToolStream", false)
 	player.CharacterAdded:Connect(function(character)
 		-- the equipped tool goes back in the hand after a respawn
@@ -687,8 +769,8 @@ end
 
 -- action: "Press" | "Release" | "Aim" | "Pulse" | "Want"; aim: the camera direction (unit vector). Since 2026-11-13
 -- (client prediction, Agent A) also eye: the client's head position; picks: the slot ids it shows flying; requestId:
--- echoed in the GrabFx answer to a "Pulse".
-function ToolSystem.Input(player: Player, action: unknown, aim: unknown, eye: unknown?, picks: unknown?, requestId: unknown?)
+-- echoed in the GrabFx answer to a "Pulse"; point: where a "Scoop" pulse's aim hit its pile.
+function ToolSystem.Input(player: Player, action: unknown, aim: unknown, eye: unknown?, picks: unknown?, requestId: unknown?, point: unknown?)
 	local st = states[player]
 	if not st then
 		return
@@ -728,7 +810,7 @@ function ToolSystem.Input(player: Player, action: unknown, aim: unknown, eye: un
 			st.Pending = false
 		end
 	elseif action == "Pulse" then
-		pulseRequest(player, st, readPicks(picks), rid)
+		pulseRequest(player, st, readPicks(picks), rid, if typeof(point) == "Vector3" then point else nil)
 	elseif action == "Want" then
 		streamWant(player, st, readPicks(picks))
 	end

@@ -47,10 +47,10 @@ remotes.Parent = ReplicatedStorage
 
 Players.PlayerAdded:Connect(LoopState.AddPlayer)
 Players.PlayerRemoving:Connect(function(player)
-	local returned = LoopState.RemovePlayer(player)
+	local returned, returnedItems = LoopState.RemovePlayer(player)
 	VaultSystem.RemovePlayer(player)
 	if returned > 0 then
-		VaultSystem.Restore(returned)
+		VaultSystem.Restore(returned, returnedItems) -- the same items go back, so the item counts stay right
 	end
 end)
 for _, player in Players:GetPlayers() do
