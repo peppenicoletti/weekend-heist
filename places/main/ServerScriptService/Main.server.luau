@@ -4,7 +4,8 @@
 -- here: the prompt must be inside Workspace.Casino, enabled, and within InteractRange of the character,
 -- with a per-player, per-action cooldown.
 -- Grabbing bundles from the vault mountain uses the GrabBundle RemoteEvent (client sends a slot id;
--- VaultSystem validates everything). GrabFx relays server-built effect data to all clients.
+-- VaultSystem validates everything). The grabber gets every picked item through GrabFx; the other players get a
+-- lighter effect through GrabFxOthers (Systems/PickupFx, user 2026-11-13).
 
 local Players = game:GetService("Players")
 local ProximityPromptService = game:GetService("ProximityPromptService")
@@ -17,6 +18,7 @@ local LoopState = require(Systems.LoopState)
 local VaultSystem = require(Systems.VaultSystem)
 local MachineSystem = require(Systems.MachineSystem)
 local UpgradeSystem = require(Systems.UpgradeSystem)
+local PickupFx = require(Systems.PickupFx)
 
 local casino = workspace:WaitForChild("Casino") :: Folder
 
@@ -29,10 +31,13 @@ grabRemote.Parent = remotes
 local grabFx = Instance.new("RemoteEvent")
 grabFx.Name = "GrabFx"
 grabFx.Parent = remotes
+local grabFxOthers = Instance.new("UnreliableRemoteEvent") -- server -> the other players: (grabber, centre, count, gold, diamond), a light pickup effect (PickupFx)
+grabFxOthers.Name = "GrabFxOthers"
+grabFxOthers.Parent = remotes
 local buyUpgrade = Instance.new("RemoteEvent") -- client -> server: the Upgrade window's buy button (arg: upgrade id)
 buyUpgrade.Name = "BuyUpgrade"
 buyUpgrade.Parent = remotes
-local depositFx = Instance.new("RemoteEvent") -- server -> all clients: (player, machine model, item kinds) for the conveyor feed
+local depositFx = Instance.new("RemoteEvent") -- server -> all clients: (player, machine model, items moved by kind) for the conveyor feed
 depositFx.Name = "DepositFx"
 depositFx.Parent = remotes
 
@@ -160,7 +165,8 @@ grabRemote.OnServerEvent:Connect(function(player: Player, slotId: unknown, extra
 		then requestId
 		else nil
 	if taken and #taken > 0 then
-		grabFx:FireAllClients(player, taken, kinds, rid)
+		-- the grabber sees every item as before; the other players get a lighter effect (user 2026-11-13)
+		PickupFx.Send(player, taken, kinds, rid)
 	elseif rid then
 		grabFx:FireClient(player, player, {}, {}, rid) -- refused: an empty answer undoes the predicted pickup now
 	end
@@ -203,11 +209,9 @@ local function autoDeposit(dt: number)
 			if model and model:IsA("Model") then
 				local moved, items = MachineSystem.DepositInto(player, model, true)
 				if moved > 0 and items then
-					-- one entry per item for the animation, shuffled so gold and diamonds show up between bundles
-					local kinds = {}
-					for kind, n in items do for _ = 1, n do table.insert(kinds, kind) end end
-					for i = #kinds, 2, -1 do local j = math.random(1, i); kinds[i], kinds[j] = kinds[j], kinds[i] end
-					depositFx:FireAllClients(player, model, kinds)
+					-- the items moved by kind (user 2026-11-13: a full bag can be thousands of items, so counts keep the
+					-- message small); every client builds and shuffles its own list for the conveyor
+					depositFx:FireAllClients(player, model, { Cash = items.Cash or 0, Gold = items.Gold or 0, Diamond = items.Diamond or 0 })
 				end
 			end
 		end

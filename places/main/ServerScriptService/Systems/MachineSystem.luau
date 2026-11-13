@@ -34,6 +34,7 @@ type Machine = {
 	Unpaid: number?, -- money burned since the last payout (tokens are paid every second while burning)
 	PayTimer: number?,
 	Queued: number, -- total money still in this machine
+	QueuedItems: number, -- items still in this machine (its capacity is counted in items, user 2026-11-13)
 	BurnCarry: number, -- fractional money not yet burned (only whole units are burned)
 	TokenCarry: number, -- money not yet converted into a whole token
 	Label: TextLabel?,
@@ -54,11 +55,11 @@ local function refreshLabel(machine: Machine)
 		return
 	end
 	if machine.Queued <= 0 then
-		label.Text = string.format("IDLE\n0 / %s", formatNumber(LoopConfig.MachineCapacity))
+		label.Text = string.format("IDLE\n0 / %s ITEMS", formatNumber(LoopConfig.MachineCapacity))
 	else
 		label.Text = string.format(
-			"BURNING\n%s / %s",
-			formatNumber(machine.Queued),
+			"BURNING\n%s / %s ITEMS",
+			formatNumber(machine.QueuedItems),
 			formatNumber(LoopConfig.MachineCapacity)
 		)
 	end
@@ -74,6 +75,7 @@ function MachineSystem.Init(casino: Folder)
 				Model = model,
 				Queue = {},
 				Queued = 0,
+				QueuedItems = 0,
 				BurnCarry = 0,
 				TokenCarry = 0,
 				Label = if label and label:IsA("TextLabel") then label else nil,
@@ -103,7 +105,7 @@ function MachineSystem.DepositInto(player: Player, model: Model, quiet: boolean?
 		if not quiet then LoopState.Notify(player, "Your bag is empty: grab cash in the vault") end
 		return 0, nil
 	end
-	local free = LoopConfig.MachineCapacity - machine.Queued
+	local free = LoopConfig.MachineCapacity - machine.QueuedItems -- room in items: a diamond takes one place, like a bundle
 	if free <= 0 then
 		if not quiet then LoopState.Notify(player, "This machine is full: wait for it to burn") end
 		return 0, nil
@@ -122,6 +124,7 @@ function MachineSystem.DepositInto(player: Player, model: Model, quiet: boolean?
 		end
 		table.insert(machine.Queue, { Size = moved, Remaining = moved, Rate = LoopState.GetStat(player, "BurnSpeed", 1), Values = values, Into = 0, Count = #values })
 		machine.Queued += moved
+		machine.QueuedItems += #values
 		machine.Model:SetAttribute("ItemsLeft", itemsLeft(machine))
 		machine.Model:SetAttribute("Burning", true)
 		refreshLabel(machine)
@@ -179,6 +182,7 @@ function MachineSystem.Step(dt: number)
 				if batch.Remaining <= 0 then
 					table.clear(batch.Values)
 				end
+				machine.QueuedItems -= before - #batch.Values
 				if #batch.Values ~= before then
 					machine.Model:SetAttribute("ItemsLeft", itemsLeft(machine))
 				end
@@ -196,6 +200,7 @@ function MachineSystem.Step(dt: number)
 				payBurned(machine)
 			end
 			if machine.Queued <= 0 then
+				machine.QueuedItems = 0
 				machine.Model:SetAttribute("ItemsLeft", 0)
 				machine.BurnCarry = 0
 				machine.Model:SetAttribute("Burning", false)

@@ -114,6 +114,10 @@ local function isGrabbable(id: number): boolean
 	return true
 end
 
+-- the Grabbable value last written on each part (Agent A, 2026-11-13, performance audit): a refresh that does not
+-- change it no longer calls SetAttribute (only refresh writes this attribute)
+local grabbableShown: { [number]: boolean } = {}
+
 local function refresh(id: number)
 	local visible = isVisible(id)
 	local part = parts[id]
@@ -122,19 +126,57 @@ local function refresh(id: number)
 		newPart.Name = if slotDiamond[id] then "Diamond" elseif slotGold[id] then "GoldBar" else "Bundle"
 		newPart.CFrame = slotCFrame[id]
 		newPart:SetAttribute("Slot", id)
-		newPart:SetAttribute("Grabbable", isGrabbable(id))
+		local grabbable = isGrabbable(id)
+		grabbableShown[id] = grabbable
+		newPart:SetAttribute("Grabbable", grabbable)
 		newPart.Parent = mountainFolder
 		parts[id] = newPart
 	elseif not visible and part then
 		part:Destroy()
 		parts[id] = nil
+		grabbableShown[id] = nil
 	elseif part then
-		part:SetAttribute("Grabbable", isGrabbable(id))
+		local grabbable = isGrabbable(id)
+		if grabbableShown[id] ~= grabbable then
+			grabbableShown[id] = grabbable
+			part:SetAttribute("Grabbable", grabbable)
+		end
 	end
 end
 
 -- Visibility reaches two steps and grabbability depends on shared supports, so refresh a 2-step
 -- neighbourhood of a changed slot.
+-- Several slots at once (Agent A, 2026-11-13, performance audit): the union of their neighbourhoods, each slot refreshed
+-- once. A slot's look and grabbability depend only on slots within 2 steps (the relation is symmetric), so refreshing
+-- the union after all the changes gives exactly the state that refreshing after each change gave.
+local function refreshAroundAll(ids: { number })
+	local seen: { [number]: boolean } = {}
+	local ring: { number } = {}
+	for _, id in ids do
+		if not seen[id] then
+			seen[id] = true
+			table.insert(ring, id)
+		end
+	end
+	for _ = 1, 2 do
+		local nextRing = {}
+		for _, n in ring do
+			for _, list in { above[n], below[n], side[n] } do
+				for _, m in list do
+					if not seen[m] then
+						seen[m] = true
+						table.insert(nextRing, m)
+					end
+				end
+			end
+		end
+		ring = nextRing
+	end
+	for n in seen do
+		refresh(n)
+	end
+end
+
 local function refreshAround(id: number)
 	local seen: { [number]: boolean } = { [id] = true }
 	local ring = { id }
@@ -435,11 +477,12 @@ local function collectBundles(startId: number, count: number, eye: Vector3, budg
 	return result
 end
 
-local function removeSlot(id: number)
+-- a slot taken: gone at once (later checks in the same take see it); the caller refreshes the neighbourhoods
+-- (refreshAroundAll) once all the slots of that take are gone
+local function markRemoved(id: number)
 	present[id] = false
 	presentCount -= 1
 	table.insert(removedStack, id)
-	refreshAround(id)
 end
 
 -- Validated grab request from a client. Returns the taken CFrames and their kinds ("Cash" / "Gold" / "Diamond").
@@ -546,8 +589,9 @@ function VaultSystem.Grab(player: Player, slotId: unknown, extra: unknown?): ({ 
 		kinds[#kinds + 1] = if slotDiamond[n] then "Diamond" elseif slotGold[n] then "Gold" else "Cash"
 		money += slotValue[n]
 		items[kinds[#kinds]] += 1
-		removeSlot(n)
+		markRemoved(n)
 	end
+	refreshAroundAll(chosen)
 	if #taken == 0 then
 		LoopState.Notify(player, "Bag full: take it to a burn machine")
 		return nil
@@ -570,6 +614,7 @@ function VaultSystem.TakeSlots(player: Player, ids: { number }, maxCount: number
 	end
 	local left = LoopState.GetBagFree(player)
 	local items = { Cash = 0, Gold = 0, Diamond = 0 }
+	local removed: { number } = {}
 	for _, id in ids do
 		if #taken >= maxCount or left < 1 then
 			break
@@ -582,9 +627,11 @@ function VaultSystem.TakeSlots(player: Player, ids: { number }, maxCount: number
 			taken[#taken + 1] = slotCFrame[id]
 			kinds[#kinds + 1] = kind
 			items[kind] += 1
-			removeSlot(id)
+			markRemoved(id)
+			table.insert(removed, id)
 		end
 	end
+	refreshAroundAll(removed)
 	if #taken > 0 then
 		LoopState.TakeFromVault(player, items)
 		if LoopState.GetVault() <= 0 then

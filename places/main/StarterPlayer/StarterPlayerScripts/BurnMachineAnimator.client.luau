@@ -5,6 +5,9 @@
 --   BatchesCompleted (number, MachineSystem) -> one-shot "Complete" (batch paid out) or, when that batch
 --                                               emptied the machine, one-shot "Jackpot"
 -- Clip changes crossfade over CROSSFADE seconds so nothing pops. Far machines update less often (LOD).
+-- Out of the camera's view (Agent A, 2026-11-13, performance audit) the clips, crossfades, one-shots and lights run
+-- exactly as before, only the parts are not placed; the first frame back in view places the current pose. The view test
+-- uses a sphere of VIEW_RADIUS studs, wider than the machine, so its shadows from the furnace glow never freeze on screen.
 --
 -- v2 (user 2026-11-13): when THIS player buys HOT MACHINES Lv 7 (LoopState attribute Up_BurnSpeed >= STAGES[2].Level), the
 --   machine evolves for this client only (HOT MACHINES is a personal upgrade). A client copy of
@@ -45,6 +48,21 @@ local GltfNodeAnim = require(Shared:WaitForChild("GltfNodeAnim"))
 local CROSSFADE = 0.15
 local NEAR = 120 -- studs: full rate inside, 1/4 rate up to FAR, paused beyond
 local FAR = 300
+local VIEW_RADIUS = 16 -- studs around the machine (4 studs above its origin) that must be out of view to skip placing it
+
+-- true when a sphere (centre, radius) can be on screen: inside the cone that reaches the view's corners
+local function inView(cam: Camera, centre: Vector3, radius: number): boolean
+	local cf = cam.CFrame
+	local to = centre - cf.Position
+	local d = to.Magnitude
+	if d <= radius then
+		return true
+	end
+	local vp = cam.ViewportSize
+	local aspect = if vp.Y > 0 then vp.X / vp.Y else 16 / 9
+	local limit = math.atan(math.tan(math.rad(cam.FieldOfView) / 2) * math.sqrt(1 + aspect * aspect)) + math.asin(radius / d)
+	return limit >= math.pi or cf.LookVector:Dot(to) >= d * math.cos(limit)
+end
 -- the HOT MACHINES levels that evolve the machine are in STAGES (below)
 
 local localPlayer = Players.LocalPlayer
@@ -352,7 +370,7 @@ local function playFx(m: EvoMachine, clip: string, loop: boolean, start: number?
 	m.FxTime = start or 0
 end
 
-local function stepFx(m: EvoMachine, dt: number, machine: Model)
+local function stepFx(m: EvoMachine, dt: number, machine: Model, visible: boolean)
 	if #m.Fx == 0 then
 		return
 	end
@@ -363,6 +381,9 @@ local function stepFx(m: EvoMachine, dt: number, machine: Model)
 	elseif m.FxTime >= dur + (#m.Fx - 1) * FX_STAGGER then
 		playFx(m, v1FxLoop(machine), true)
 		dur = Anim.Clips[m.FxClip].Duration
+	end
+	if not visible then
+		return -- out of view: the copies' time moved on above; their pose is sampled from it once back in view
 	end
 	for i, c in m.Fx do
 		local t = if m.FxLoop then (m.FxTime + c.Phase * dur) % dur else math.clamp(m.FxTime - (i - 1) * FX_STAGGER, 0, dur)
@@ -617,7 +638,7 @@ local function buildEvo(p: Player, stage: number): EvoMachine?
 	return m
 end
 
-local function stepEvo(m: EvoMachine, dt: number, machine: Model)
+local function stepEvo(m: EvoMachine, dt: number, machine: Model, visible: boolean)
 	local A = m.A
 	local clip = A.Clips[m.Clip]
 	local speed = if m.Clip == m.Def.Burning then m.Speed else 1
@@ -656,8 +677,10 @@ local function stepEvo(m: EvoMachine, dt: number, machine: Model)
 	if m.Glow then
 		m.Glow.Brightness = 1.1 + math.noise(os.clock() * 3, 2.1) * 0.7
 	end
-	A.Apply(m.Rig, m.Out)
-	stepFx(m, dt, machine)
+	if visible then
+		A.Apply(m.Rig, m.Out)
+	end
+	stepFx(m, dt, machine, visible)
 end
 
 -- show stage (2 / 3) on this machine for this client, replacing v1 or the previous evolved machine
@@ -811,7 +834,7 @@ local function attach(model: Model)
 	end
 end
 
-local function step(p: Player, dt: number)
+local function step(p: Player, dt: number, visible: boolean)
 	local clip = Anim.Clips[p.Clip]
 	p.Time += dt
 	if p.Time >= clip.Duration then
@@ -834,7 +857,9 @@ local function step(p: Player, dt: number)
 	else
 		Anim.CopyPose(p.Pose, p.Out)
 	end
-	Anim.Apply(p.Rig, p.Out)
+	if visible then
+		Anim.Apply(p.Rig, p.Out)
+	end
 end
 
 local casino = workspace:WaitForChild("Casino")
@@ -869,11 +894,12 @@ RunService.RenderStepped:Connect(function(dt)
 		p.Skip = 0
 		local acc = math.min(p.Acc, 0.25) -- never jump more than a quarter second
 		p.Acc = 0
+		local visible = cam == nil or inView(cam, p.Rig.Origin.WorldPosition + Vector3.new(0, 4, 0), VIEW_RADIUS)
 		local m = p.Evo
 		if m then
-			stepEvo(m, acc, model)
+			stepEvo(m, acc, model, visible)
 		else
-			step(p, acc)
+			step(p, acc, visible)
 		end
 	end
 end)

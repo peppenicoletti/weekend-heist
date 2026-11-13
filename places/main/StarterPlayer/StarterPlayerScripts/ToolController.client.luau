@@ -4,6 +4,9 @@
 -- Input: keys 1-9 equip an owned tool (1 = Hand); gamepad DPad left/right cycles the owned tools; on touch, tapping the
 --   tool slot (bottom centre) cycles them. With a tool equipped, the Hand's buttons (click / E / R2 / X) use the tool:
 --   press, hold and release go to the server (ToolUse) with the camera's aim, and the server decides what is collected.
+--   Client prediction (Agent A, 2026-11-13, user: the money must fly at the click): each local pulse ("Pulse") and
+--   each 0.1 s of a stream ("Want") picks the items with the server's own shapes (Shared.Tools.ToolShapes), flies them
+--   at once through MountainGrab (PredictPickup) and sends their slot ids; the server takes those it agrees with.
 --   On touch a tap is one pulse; for the die and the vacuums a tap starts and the next tap stops.
 -- Models: the user's final models (ReplicatedStorage.Assets.Tools). The die, the bill vacuum and the domino chip play
 --   their own baked clips (GltfNodeAnim, data in Shared.Tools.Data): die Equip / Idle / Roll_1-6, vacuum Pronto / Avvio /
@@ -29,6 +32,7 @@ local GltfNodeAnim = require(shared:WaitForChild("GltfNodeAnim"))
 local toolsFolder = shared:WaitForChild("Tools")
 local ToolConfig = require(toolsFolder:WaitForChild("ToolConfig"))
 local ToolModels = require(toolsFolder:WaitForChild("ToolModels"))
+local ToolShapes = require(toolsFolder:WaitForChild("ToolShapes"))
 
 local HAND = LoopConfig.Upgrades.DefaultTool
 local player = Players.LocalPlayer
@@ -80,6 +84,12 @@ local FIRST_CLIP: { [string]: string } = { LuckyDie = "Equip", BillVacuum = "1_P
 local pileRay = RaycastParams.new()
 pileRay.FilterType = Enum.RaycastFilterType.Include
 pileRay.FilterDescendantsInstances = { mountain }
+-- client prediction (Agent A, 2026-11-13, user: the money must fly at the click): the same shapes as the server
+local toolOverlap = OverlapParams.new()
+toolOverlap.FilterType = Enum.RaycastFilterType.Include
+toolOverlap.FilterDescendantsInstances = { mountain }
+local STREAM_TICK = 0.1 -- s between two stream predictions (the server's stream tick)
+local PRESS_EARLY = 0.25 -- s: a press this early still pulses once the cooldown ends (as the server used to buffer it)
 
 local fxFolder = Instance.new("Folder")
 fxFolder.Name = "WH_ToolFx"
@@ -113,10 +123,17 @@ local actionAt = -10
 local lastAimSent = 0
 local lastAim = Vector3.new(0, 0, -1)
 local hideFrom, hideTo = 0, 0 -- the chip leaves the hand while it flies
+local pulseQueued = false -- pressed shortly before the cooldown ended: pulse when it ends
+local streamCredit, streamTickAt, streamCreditAt = 0, 0, 0 -- the stream prediction's items per second (the server's credit)
 
 -- a tool's stats with a player's upgrade levels (LoopState publishes them as Up_<UpgradeId> on every player)
 local function statsOf(who: Player, id: string): { [string]: number }
+	-- Studio: the ReplicatedStorage attribute DevToolLevel forces one level on every upgrade, as on the server
+	local dev = if RunService:IsStudio() then ReplicatedStorage:GetAttribute("DevToolLevel") else nil
 	return ToolConfig.StatsFor(id, function(upgradeId: string): number
+		if typeof(dev) == "number" then
+			return math.floor(dev)
+		end
 		local v = who:GetAttribute("Up_" .. upgradeId)
 		return if typeof(v) == "number" then v else 1
 	end)
@@ -147,6 +164,39 @@ local function alive(): (Vector3?, BasePart?)
 	end
 	local head = character and character:FindFirstChild("Head")
 	return (if head and head:IsA("BasePart") then head.Position else root.Position + Vector3.new(0, 1.5, 0)), root
+end
+
+-- MountainGrab's prediction (Agent A, 2026-11-13): hides the items and flies them at once; the server's answer settles
+-- them (PredictPickup, a BindableFunction on the MountainGrab script)
+local predictFn: BindableFunction? = nil
+local function predict(parts: { BasePart }, count: number, withRequest: boolean): ({ BasePart }, number?)
+	if count < 1 or #parts == 0 then
+		return {}, nil
+	end
+	if not predictFn then
+		local scripts = player:FindFirstChild("PlayerScripts")
+		local grab = scripts and scripts:FindFirstChild("MountainGrab")
+		local f = grab and grab:FindFirstChild("PredictPickup")
+		predictFn = if f and f:IsA("BindableFunction") then f else nil
+	end
+	local fn = predictFn
+	if not fn then
+		return {}, nil
+	end
+	local ok, chosen, requestId = pcall(function()
+		return fn:Invoke(parts, count, withRequest)
+	end)
+	if not ok or typeof(chosen) ~= "table" then
+		return {}, nil
+	end
+	return chosen, if typeof(requestId) == "number" then requestId else nil
+end
+local function slotIds(parts: { BasePart }): { number }
+	local ids = table.create(#parts)
+	for i, p in parts do
+		ids[i] = p:GetAttribute("Slot") :: number
+	end
+	return ids
 end
 
 local function newPart(name: string, size: Vector3, cf: CFrame, color: Color3, transparency: number, shape: Enum.PartType?): Part
@@ -1040,6 +1090,7 @@ end
 ----------------------------------------------------------------------------------------------------
 
 local function release()
+	streamCredit = 0
 	local was = holding
 	if holding then
 		holding = false
@@ -1073,7 +1124,10 @@ local function onToolChanged()
 	currentStats = if currentDef then statsOf(player, currentId) else {}
 	holding = false
 	touchToggle = false
-	localNext = 0
+	-- localNext is kept (Agent A, 2026-11-13): the server's cooldown is per player, not per tool, so a pulse right after a
+	-- switch would be predicted, refused and put back
+	pulseQueued = false
+	streamCredit = 0
 	hideFrom, hideTo = 0, 0
 	rollLabel.Visible = false
 	if currentDef then
@@ -1149,6 +1203,19 @@ local function localPulse()
 		return
 	end
 	local aim = camera.CFrame.LookVector
+	-- client prediction (Agent A, 2026-11-13, user: the money must fly at the click): this pulse's items (the same
+	-- shape as the server's) fly now; the server takes exactly these if its own selection agrees, or they go back
+	local picks: { BasePart } = {}
+	local requestId: number? = nil
+	if (def.Mode == "Pulse" or def.Mode == "Dice") and root then
+		local parts = ToolShapes.Select(def.Shape, currentStats, eye, aim, root.CFrame, toolOverlap, pileRay)
+		-- the die shows its smallest roll at once; the rest of the roll flies in with the server's answer
+		local count = if def.Mode == "Dice"
+			then math.max(1, math.floor((if (currentStats.Dice or 1) >= 2 then 2 else 1) * (currentStats.PerPip or 1) * (currentStats.Multiplier or 1) + 0.5))
+			else (currentStats.Items or 1)
+		picks, requestId = predict(parts, count, true)
+	end
+	toolUse:FireServer("Pulse", aim, eye, slotIds(picks), requestId)
 	if def.Mode == "Pulse" then
 		local hit: Vector3? = nil
 		if def.Shape == "Scoop" then
@@ -1190,6 +1257,17 @@ local function localPulse()
 			end
 			local hand = if chips >= 2 and k == 1 then view2Tip else viewTip
 			local flightTime = math.clamp((to - eye).Magnitude / currentStats.Speed, 0.15, 1.2)
+			if r then
+				-- the chain's first wave flies when the chip lands (the server's wave 1: the nearest SeedCount items)
+				local landing = r.Position
+				local stats = currentStats
+				task.delay(flightTime, function()
+					if currentDef == def then
+						local seed = ToolShapes.ChainSeed(landing, stats.SeedRadius or 3, math.max(1, math.floor((stats.SeedCount or 4) + 0.5)), toolOverlap)
+						predict(seed, #seed, false)
+					end
+				end)
+			end
 			task.delay(0.28, function()
 				local from = if hand and hand.Parent then hand.WorldPosition else eye + dir * 1.5 + Vector3.new(0, -0.6, 0)
 				throwChip(from, to, math.max(0.12, flightTime - 0.2), r ~= nil, player, k)
@@ -1207,12 +1285,20 @@ local function press(aim: Vector3)
 	lastAimSent = os.clock()
 	toolUse:FireServer("Press", aim)
 	if currentDef.Mode == "Stream" then
+		-- the first item flies at the press (the server allows a predicting stream STREAM_DEBT items ahead of its credit)
+		streamCredit = 1
+		streamCreditAt = os.clock()
+		streamTickAt = 0
 		setStreamSound(true, currentDef)
 		if currentDef.Id == "BillVacuum" then
 			play(viewPlayer, "2_Avvio")
 		end
 	else
+		local before = localNext
 		localPulse()
+		if localNext == before and localNext - os.clock() <= PRESS_EARLY then
+			pulseQueued = true -- pulses as soon as the cooldown ends, even if released by then
+		end
 	end
 end
 
@@ -1356,7 +1442,7 @@ local otherStreams: { [Player]: Stream } = {}
 
 local rack = casino:WaitForChild("ToolRack", 10)
 local rackPrompts: { ProximityPrompt } = {}
-local rackDisplays: { { Model: Model, Base: CFrame, Centre: Vector3 } } = {}
+local rackDisplays: { { Model: Model, Base: CFrame, Centre: Vector3, Radius: number } } = {}
 local function formatNumber(n: number): string
 	local str = tostring(math.floor(n))
 	return (str:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
@@ -1388,8 +1474,8 @@ if rack then
 		for _, pad in rack:GetChildren() do
 			local model = pad:WaitForChild("DisplayModel", 10)
 			if model and model:IsA("Model") then
-				local cf = model:GetBoundingBox()
-				table.insert(rackDisplays, { Model = model, Base = model:GetPivot(), Centre = cf.Position })
+				local cf, size = model:GetBoundingBox()
+				table.insert(rackDisplays, { Model = model, Base = model:GetPivot(), Centre = cf.Position, Radius = size.Magnitude / 2 + 0.5 })
 			end
 		end
 	end)
@@ -1476,6 +1562,16 @@ RunService.RenderStepped:Connect(function(dt)
 		end
 	end
 
+	-- a press shortly before the cooldown ended pulses when it ends
+	if pulseQueued and (menu or not eye or not def or def.Mode == "Stream") then
+		pulseQueued = false
+	elseif pulseQueued and now >= localNext then
+		pulseQueued = false
+		if not holding then
+			localPulse()
+		end
+	end
+
 	-- held: keep pulsing locally at the tool's pace, keep the server's aim fresh
 	if holding and (menu or not eye or not def) then
 		release()
@@ -1484,10 +1580,34 @@ RunService.RenderStepped:Connect(function(dt)
 			localPulse()
 		end
 		local aim = camera.CFrame.LookVector
+		if def.Mode == "Stream" and root then
+			-- client prediction (Agent A, 2026-11-13): the stream's items fly at once, at the server's items per second;
+			-- their slot ids go to the server ("Want"), which takes them within the same credit
+			local rate = currentStats.ItemsPerSecond or 0
+			-- time since the last frame, counted from the press (the server's credit starts when the press arrives)
+			streamCredit = math.min(streamCredit + rate * math.max(0, now - streamCreditAt), rate * STREAM_TICK * 2 + 1)
+			streamCreditAt = now
+			if now >= streamTickAt then
+				streamTickAt = now + STREAM_TICK
+				local n = math.floor(streamCredit)
+				if n >= 1 then
+					local parts = ToolShapes.Select(def.Shape, currentStats, eye, aim, root.CFrame, toolOverlap, pileRay)
+					local chosen = predict(parts, n, false)
+					if #chosen > 0 then
+						streamCredit -= #chosen
+						lastAimSent = now
+						lastAim = aim
+						toolUse:FireServer("Want", aim, eye, slotIds(chosen))
+					else
+						streamCredit = math.min(streamCredit, 1) -- nothing in the cone: no burst saved up (as the server)
+					end
+				end
+			end
+		end
 		if (now - lastAimSent >= 0.1 and aim:Dot(lastAim) < 0.9995) or now - lastAimSent >= 1 then
 			lastAimSent = now
 			lastAim = aim
-			toolUse:FireServer("Aim", aim)
+			toolUse:FireServer("Aim", aim, eye)
 		end
 	end
 
@@ -1512,10 +1632,11 @@ RunService.RenderStepped:Connect(function(dt)
 	for _, other in Players:GetPlayers() do
 		if other ~= player then
 			local on = other:GetAttribute("ToolStream") == true
-			local tool = other:GetAttribute("Tool")
-			local odef = if typeof(tool) == "string" then ToolConfig.ById[tool] else nil
 			local st = otherStreams[other]
-			local tipPart = heldPart(other, "Handle")
+			-- (the tool and its nozzle are looked up only while that player streams: no deep search per player per frame)
+			local tool = if on then other:GetAttribute("Tool") else nil
+			local odef = if typeof(tool) == "string" then ToolConfig.ById[tool] else nil
+			local tipPart = if odef then heldPart(other, "Handle") else nil
 			local tip = tipPart and tipPart:FindFirstChild("Tip")
 			if on and odef and tip and tip:IsA("Attachment") then
 				if not st then
@@ -1538,8 +1659,19 @@ RunService.RenderStepped:Connect(function(dt)
 	-- rack displays turn slowly when someone could see them
 	if root and #rackDisplays > 0 and (root.Position - Vector3.new(-107, 3, 39)).Magnitude < 90 then
 		spinT += dt
+		-- (Agent A, 2026-11-13, performance audit) a display out of the camera's view is not moved; its angle keeps
+		-- counting, so it is at the right angle as soon as it comes into view
+		local camCF = camera.CFrame
+		local look = camCF.LookVector
+		local viewport = camera.ViewportSize
+		local aspect = if viewport.Y > 0 then viewport.X / viewport.Y else 16 / 9
+		local halfDiagonal = math.atan(math.tan(math.rad(camera.FieldOfView) / 2) * math.sqrt(1 + aspect * aspect))
 		for i, r in rackDisplays do
-			if r.Model.Parent then
+			local toCentre = r.Centre - camCF.Position
+			local d = toCentre.Magnitude
+			local limit = if d > r.Radius then halfDiagonal + math.asin(r.Radius / d) else math.pi
+			local inView = limit >= math.pi or look:Dot(toCentre) >= d * math.cos(limit)
+			if inView and r.Model.Parent then
 				local spin = CFrame.new(r.Centre) * CFrame.Angles(0, spinT * 0.8 + i, 0) * CFrame.new(r.Centre):Inverse()
 				r.Model:PivotTo(spin * r.Base + Vector3.new(0, math.sin(spinT * 2 + i) * 0.12, 0))
 			end
@@ -1552,6 +1684,32 @@ end)
 -- module, which sets the character's transparency every frame)
 local ARM_PARTS = { "RightUpperArm", "RightLowerArm", "RightHand", "Right Arm" }
 local armHidden = false
+-- (Agent A, 2026-11-13, performance audit) a held model's parts and hose, listed once instead of GetDescendants every
+-- frame; the list is rebuilt if anything is added to the model later (streaming)
+type HeldInfo = { Parts: { BasePart }, Hose: Beam? }
+local heldInfoCache: { [Instance]: HeldInfo } = setmetatable({}, { __mode = "k" }) :: any
+local function heldInfo(m: Instance): HeldInfo
+	local info = heldInfoCache[m]
+	if info then
+		return info
+	end
+	local parts: { BasePart } = {}
+	for _, d in m:GetDescendants() do
+		if d:IsA("BasePart") then
+			table.insert(parts, d)
+		end
+	end
+	local hose = m:FindFirstChild("Hose", true)
+	local fresh: HeldInfo = { Parts = parts, Hose = if hose and hose:IsA("Beam") then hose else nil }
+	if heldInfoCache[m] == nil and not m:GetAttribute("WH_HeldWatched") then
+		m:SetAttribute("WH_HeldWatched", true)
+		m.DescendantAdded:Connect(function()
+			heldInfoCache[m] = nil
+		end)
+	end
+	heldInfoCache[m] = fresh
+	return fresh
+end
 RunService:BindToRenderStep("WH_ToolHideArm", Enum.RenderPriority.Camera.Value + 1, function()
 	local character = player.Character
 	if not character then
@@ -1572,13 +1730,12 @@ RunService:BindToRenderStep("WH_ToolHideArm", Enum.RenderPriority.Camera.Value +
 	for _, name in { "WH_HeldTool", "WH_HeldPack" } do
 		local m = character:FindFirstChild(name)
 		if m then
-			for _, d in m:GetDescendants() do
-				if d:IsA("BasePart") then
-					d.LocalTransparencyModifier = value
-				end
+			local info = heldInfo(m)
+			for _, d in info.Parts do
+				d.LocalTransparencyModifier = value
 			end
-			local hose = m:FindFirstChild("Hose", true)
-			if hose and hose:IsA("Beam") then
+			local hose = info.Hose
+			if hose then
 				hose.Enabled = not hide
 			end
 		end

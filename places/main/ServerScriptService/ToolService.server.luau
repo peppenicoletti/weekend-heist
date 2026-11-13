@@ -46,9 +46,10 @@ Players.PlayerRemoving:Connect(function(player)
 	lastRack[player] = nil
 end)
 
-toolUse.OnServerEvent:Connect(function(player: Player, action: unknown, aim: unknown)
-	if action == "Press" or action == "Release" or action == "Aim" then
-		ToolSystem.Input(player, action, aim)
+toolUse.OnServerEvent:Connect(function(player: Player, action: unknown, aim: unknown, eye: unknown, picks: unknown, requestId: unknown)
+	-- "Pulse" and "Want" carry the client's predicted picks (Agent A, 2026-11-13); ToolSystem validates everything
+	if action == "Press" or action == "Release" or action == "Aim" or action == "Pulse" or action == "Want" then
+		ToolSystem.Input(player, action, aim, eye, picks, requestId)
 	end
 end)
 

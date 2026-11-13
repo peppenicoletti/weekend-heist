@@ -39,8 +39,8 @@ end
 
 -- a label and its hard drop shadow change together
 local function setText(label: Instance?, str: string)
-	if not label or not label:IsA("TextLabel") then
-		return
+	if not label or not label:IsA("TextLabel") or label.Text == str then
+		return -- (unchanged: no text relayout)
 	end
 	label.Text = str
 	local drop = label.Parent and label.Parent:FindFirstChild(label.Name .. "Drop")
@@ -69,11 +69,15 @@ local bar = top:WaitForChild("Bar") :: Frame
 local barFill = bar:WaitForChild("Fill") :: Frame
 local completed = hud:WaitForChild("Completed") :: Frame
 
+local barWidth = -1
 local function refreshGoal()
 	local total = math.max(attr(state, "Total"), 1)
 	local burned = attr(state, "Burned")
 	local width = math.max(28, math.clamp(burned / total, 0, 1) * (bar:GetAttribute("BarWidth") or 560))
-	TweenService:Create(barFill, TweenInfo.new(0.2, Enum.EasingStyle.Quad), { Size = UDim2.new(0, width, 1, 0) }):Play()
+	if width ~= barWidth then
+		barWidth = width
+		TweenService:Create(barFill, TweenInfo.new(0.2, Enum.EasingStyle.Quad), { Size = UDim2.new(0, width, 1, 0) }):Play()
+	end
 	setText(bar:FindFirstChild("Value"), string.format("$%s / $%s", formatNumber(burned), formatNumber(total)))
 	setText(top:FindFirstChild("Detail"), string.format(
 		"IN VAULT $%s     CARRIED $%s     IN MACHINES $%s",
@@ -95,7 +99,7 @@ end
 -- bottom left: bag space; left centre: tokens and gems (Gems has no source yet, user 2026-11-12)
 local statsStage = hud:WaitForChild("Stats"):WaitForChild("Stage")
 local currencyStage = hud:WaitForChild("Currency"):WaitForChild("Stage")
--- Bag counter (bag spots used / capacity; the bag holds items: bundle 1, gold 3, diamond 10; no $).
+-- Bag counter (bag spots used / capacity; the bag holds items, one spot each: bundle, gold bar, diamond (user 2026-11-13); no $).
 -- During a grab session MountainGrab sets Stats.Stage attribute HoldBag: the number waits while the "+N" grows, then
 -- counts up smoothly once the "+N" has merged into it (user 2026-11-12). Decreases (deposits) show at once.
 local bagShown = attr(player, "BagSpace")
@@ -135,6 +139,48 @@ local function refreshBag()
 end
 statsStage:GetAttributeChangedSignal("HoldBag"):Connect(refreshBag)
 
+-- Upgrade purchases are predicted (user 2026-11-13: no delay in the upgrade UI). A click changes the row's level, value
+-- and cost and the token counter at once and plays the ching; the server still validates and applies the purchase
+-- (Remotes/BuyUpgrade, UpgradeSystem.Buy). Its attributes confirm it; one it refused (no answer within PENDING_TIMEOUT)
+-- goes back to the server's values.
+local PENDING_TIMEOUT = 4 -- s
+local BUY_GAP = 0.35 -- s between two purchases (the server drops requests closer than 0.3 s)
+type Pending = { Attr: string, Level: number, Cost: number, At: number }
+local pending: { Pending } = {}
+local predictedChings = 0 -- predicted purchases whose ching already played
+local function serverLevel(attrName: string): number
+	return math.max(1, attr(player, attrName))
+end
+-- drops the purchases the server confirmed (its level reached them) or never answered
+local function prune()
+	local now = os.clock()
+	for i = #pending, 1, -1 do
+		local p = pending[i]
+		if serverLevel(p.Attr) >= p.Level then
+			table.remove(pending, i)
+		elseif now - p.At > PENDING_TIMEOUT then
+			table.remove(pending, i)
+			predictedChings = math.max(0, predictedChings - 1)
+		end
+	end
+end
+local function shownLevel(attrName: string): number
+	local level = serverLevel(attrName)
+	for _, p in pending do
+		if p.Attr == attrName and p.Level > level then
+			level = p.Level
+		end
+	end
+	return level
+end
+local function shownTokens(): number
+	local tokens = attr(player, "Tokens")
+	for _, p in pending do
+		tokens -= p.Cost
+	end
+	return tokens
+end
+
 -- Token counter counts up smoothly with a pop on every payout (user 2026-11-12); spending shows at once.
 local tokensShown = attr(player, "Tokens")
 local tokenCount = Instance.new("NumberValue")
@@ -144,7 +190,8 @@ tokenCount.Changed:Connect(function(v)
 	setText(currencyStage:FindFirstChild("Tokens"), formatNumber(math.floor(v + 0.5)))
 end)
 local function refreshTokens()
-	local target = attr(player, "Tokens")
+	prune()
+	local target = shownTokens() -- with the purchases still waiting for the server already spent
 	if target == tokensShown then
 		setText(currencyStage:FindFirstChild("Tokens"), formatNumber(target))
 		return
@@ -199,8 +246,9 @@ local function fmt(def, value: number): string
 	return string.format(def.Format or "%s", value)
 end
 local function refreshUpgrade()
+	prune()
 	local function setRow(def)
-		local level = math.max(1, attr(player, "Up_" .. def.Id))
+		local level = shownLevel("Up_" .. def.Id)
 		local cur, nxt = def.Levels[level], def.Levels[level + 1]
 		if not cur then
 			return
@@ -219,7 +267,7 @@ local function refreshUpgrade()
 		end
 	end
 	local levels = LoopConfig.BagLevels
-	local level = math.max(1, attr(player, "BagLevel"))
+	local level = shownLevel("BagLevel")
 	local cur, nxt = levels[level], levels[level + 1]
 	if cur then
 		M.setUpgradeRow(upgradeGui, "Bag", {
@@ -267,11 +315,22 @@ local function refreshTool()
 	toolSection.CanvasSize = UDim2.fromOffset(0, y + 8)
 end
 
+local predictBuy: ((string) -> ())? = nil -- set below, once the ching exists
+local lastBuyAt = -math.huge
 M.live(upgradeGui, {
 	buy = function(id)
-		if typeof(id) == "string" then
-			buyUpgrade:FireServer(id)
+		if typeof(id) ~= "string" then
+			return
 		end
+		local now = os.clock()
+		if now - lastBuyAt < BUY_GAP then
+			return -- the server would drop it, and the shown purchase would come back
+		end
+		lastBuyAt = now
+		if predictBuy then
+			predictBuy(id)
+		end
+		buyUpgrade:FireServer(id)
 	end,
 	tab = function(key)
 		M.setTab(upgradeGui, key)
@@ -337,7 +396,13 @@ local function onEconomyChanged(name: string)
 	if name == "UpgradeCount" then
 		local count = attr(player, "UpgradeCount")
 		if count > lastUpgradeCount then
-			playChing(1, 1)
+			-- purchases this client predicted played their ching at the click
+			local fresh = count - lastUpgradeCount
+			local skip = math.min(fresh, predictedChings)
+			predictedChings -= skip
+			if fresh > skip then
+				playChing(1, 1)
+			end
 		end
 		lastUpgradeCount = count
 	elseif name == "Tokens" then
@@ -351,6 +416,52 @@ local function onEconomyChanged(name: string)
 	end
 end
 
+-- a purchase shown at the click: the same checks as the server's (UpgradeSystem.Buy), on the shown values
+predictBuy = function(id: string)
+	local levels, attrName, needTool = nil, nil, nil
+	if id == "Bag" then
+		levels, attrName = LoopConfig.BagLevels, "BagLevel"
+	else
+		for _, def in Upgrades.General do
+			if def.Id == id then
+				levels, attrName = def.Levels, "Up_" .. id
+			end
+		end
+		for toolId, tool in Upgrades.Tools do
+			for _, def in tool.Upgrades do
+				if def.Id == id then
+					levels, attrName, needTool = def.Levels, "Up_" .. id, toolId
+				end
+			end
+		end
+	end
+	if not levels or not attrName then
+		return
+	end
+	if needTool then
+		local tool = player:GetAttribute("Tool")
+		if (if typeof(tool) == "string" then tool else Upgrades.DefaultTool) ~= needTool then
+			return -- the server asks to equip that tool first
+		end
+	end
+	prune()
+	local level = shownLevel(attrName)
+	local nextLevel = levels[level + 1]
+	if not nextLevel or shownTokens() < nextLevel.Cost then
+		return -- maxed or too expensive: the server's notice says so
+	end
+	table.insert(pending, { Attr = attrName, Level = level + 1, Cost = nextLevel.Cost, At = os.clock() })
+	predictedChings += 1
+	playChing(1, 1)
+	refreshUpgrade()
+	refreshTokens()
+	-- a purchase the server refused has nothing to confirm it: show the server's values again after the timeout
+	task.delay(PENDING_TIMEOUT + 0.05, function()
+		refreshUpgrade()
+		refreshTokens()
+	end)
+end
+
 -- end banner rays spin while it shows
 local rays = completed:FindFirstChild("Rays")
 RunService.RenderStepped:Connect(function()
@@ -359,17 +470,32 @@ RunService.RenderStepped:Connect(function()
 	end
 end)
 
-state.AttributeChanged:Connect(refreshGoal)
+-- A publish changes several attributes in the same server step (Vault, Carried, InMachines, Burned; or the bag
+-- attributes; or every Up_ at join): each refresh runs once at the end of that step instead of once per attribute
+-- (Agent A, 2026-11-13, performance audit; same frame, same result).
+local queued: { [() -> ()]: boolean } = {}
+local function queue(refresh: () -> ())
+	if not queued[refresh] then
+		queued[refresh] = true
+		task.defer(function()
+			queued[refresh] = nil
+			refresh()
+		end)
+	end
+end
+state.AttributeChanged:Connect(function()
+	queue(refreshGoal)
+end)
 player.AttributeChanged:Connect(function(name)
 	if name == "NoticeId" then
 		showNotice()
 	else
 		onEconomyChanged(name)
-		refreshStats()
+		queue(refreshStats)
 		if name == "BagLevel" or name:sub(1, 3) == "Up_" then
-			refreshUpgrade()
+			queue(refreshUpgrade)
 		elseif name == "Tool" then
-			refreshTool()
+			queue(refreshTool)
 		end
 	end
 end)

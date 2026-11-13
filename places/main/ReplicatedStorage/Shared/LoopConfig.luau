@@ -2,7 +2,7 @@
 -- Core loop tuning for the grey-box prototype.
 -- PLACEHOLDER VALUES: every number here is provisional and must be agreed with the user
 -- (see vault note "Weekend Heist - Core Loop").
--- Constraint: MachineCapacity and every bag Capacity must be multiples of BundleValue.
+-- Constraint: every bag Capacity must be a multiple of BundleValue (MachineCapacity is counted in items).
 
 local LoopConfig = {
 	-- Each money bundle in the vault mountain is worth this much.
@@ -28,7 +28,7 @@ local LoopConfig = {
 	-- so the vault total grows. Chance per slot rises with depth below the surface.
 	Gold = {
 		Value = 10, -- $ per gold bar (user rebalance 2026-11-12, was 25)
-		Spots = 3, -- bag spots one gold bar takes (user 2026-11-12; a bundle takes 1)
+		Spots = 1, -- bag spots one gold bar takes (user 2026-11-13: every item takes one, like a bundle; was 3). It is still worth Value when burned
 		Share = 0.05, -- fraction of all mountain slots that hold gold (exact count, seeded)
 		DepthBias = 4, -- weight = 1 + DepthBias * depth (0 at the surface .. 1 at the deepest slot)
 	},
@@ -37,7 +37,7 @@ local LoopConfig = {
 	-- Placed first (before gold), so the two never share a slot.
 	Diamond = {
 		Value = 45, -- $ per diamond (user rebalance 2026-11-12, was 50)
-		Spots = 10, -- bag spots one diamond takes (user 2026-11-12)
+		Spots = 1, -- bag spots one diamond takes (user 2026-11-13: one, like a bundle; was 10). It is still worth Value when burned
 		Share = 0.01, -- fraction of all mountain slots that hold a diamond (exact count, seeded)
 		DepthBias = 8, -- weight = 1 + DepthBias * depth
 	},
@@ -86,12 +86,12 @@ local LoopConfig = {
 
 	-- Burn machines.
 	BurnRate = 8, -- [Placeholder] money burned per second, per machine (user 2026-11-12: was 50, too fast for the start; matches the ~8 items/s conveyor feed). Hot Machines multiplies it (up to x3)
-	MachineCapacity = 2_000, -- max money queued in one machine
+	MachineCapacity = 20_000, -- [Placeholder] max ITEMS queued in one machine (user 2026-11-13: counted in items, a gold bar or a diamond is one item like a bundle; was $2,000). 20,000 = the biggest bag in the game today (the Studio dev bag), so a full bag always goes in at once
 	MoneyPerToken = 1, -- [Placeholder] balance v2 2026-11-12: $1 burned = 1 token; tokens per finished batch = batch / MoneyPerToken (to every player)
 
 	-- Personal bag upgrade ladder. Level 1 is the starting bag.
 	BagLevels = {
-		-- [Placeholder] Capacity is in item SPOTS, not money (bundle 1, gold bar Gold.Spots, diamond Diamond.Spots).
+		-- [Placeholder] Capacity is in item SPOTS, not money (bundle 1, gold bar Gold.Spots, diamond Diamond.Spots: all 1 since 2026-11-13).
 		-- User 2026-11-12: this first bag tops out at 30 items; bigger bags come later.
 		{ Capacity = 15, Cost = 0 },
 		{ Capacity = 22, Cost = 20 },

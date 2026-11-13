@@ -39,6 +39,7 @@ local camera = workspace.CurrentCamera
 local remotes = ReplicatedStorage:WaitForChild("Remotes")
 local grabRemote = remotes:WaitForChild("GrabBundle") :: RemoteEvent
 local grabFx = remotes:WaitForChild("GrabFx") :: RemoteEvent
+local grabFxOthers = remotes:WaitForChild("GrabFxOthers") :: UnreliableRemoteEvent
 local assets = ReplicatedStorage:WaitForChild("Assets")
 local template = assets:WaitForChild("MoneyBundle") :: BasePart
 local goldTemplate = assets:WaitForChild("GoldBar") :: BasePart
@@ -100,7 +101,7 @@ local predicted: { [BasePart]: { T: number, CF: CFrame, Kind: string, Flyer: Fly
 local requests: { [number]: Request } = {}
 local requestSeq = 0
 local ownFlying = 0 -- own flyers in the air: the grab session merges only once they have all landed
-local predictGrab: (({ BasePart }, number) -> ())? = nil -- assigned once the flyer and sound helpers exist
+local predictGrab: (({ BasePart }, number?) -> ())? = nil -- assigned once the flyer and sound helpers exist
 local holdBagHook: (() -> ())? = nil -- set once the HUD session helpers exist (holdBag)
 local NEIGHBOUR_RADIUS = 3.2 -- extra items of a multi-grab are predicted among the aimed bundle's nearest neighbours
 local function partKind(part: BasePart): string
@@ -740,11 +741,13 @@ RunService.RenderStepped:Connect(function(dt)
 	end
 end)
 
-predictGrab = function(parts: { BasePart }, requestId: number)
+predictGrab = function(parts: { BasePart }, requestId: number?)
 	local character = player.Character
 	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
 	local now = os.clock()
-	requests[requestId] = { T = now, Parts = parts }
+	if requestId then
+		requests[requestId] = { T = now, Parts = parts }
+	end
 	for index, part in parts do
 		local kind = partKind(part)
 		part.LocalTransparencyModifier = 1
@@ -757,6 +760,50 @@ predictGrab = function(parts: { BasePart }, requestId: number)
 		end
 	end
 end
+
+-- Tools predict their pickups here too (Agent A, 2026-11-13, user: the money must fly at the click with every tool).
+-- Agent B's ToolController passes the tool's shape, best first (Shared.Tools.ToolShapes). At most maxCount of those
+-- items that are still on the pile and fit in the bag (minus the items already flying unanswered) are hidden and fly
+-- now. withRequest (a pulse) gives them a request id that the server echoes in GrabFx, which settles them as for the
+-- Hand; without one (a stream) the server's GrabFx is matched by position. Returns the chosen parts and the id.
+local predictPickup = Instance.new("BindableFunction")
+predictPickup.Name = "PredictPickup"
+predictPickup.OnInvoke = function(candidates: { any }, maxCount: number, withRequest: boolean?): ({ BasePart }, number?)
+	local chosen: { BasePart } = {}
+	if typeof(candidates) ~= "table" or typeof(maxCount) ~= "number" or not predictGrab then
+		return chosen, nil
+	end
+	local space, cap = player:GetAttribute("BagSpace"), player:GetAttribute("BagCapacity")
+	local unanswered = 0
+	for _ in predicted do
+		unanswered += 1
+	end
+	local free = if typeof(space) == "number" and typeof(cap) == "number" then cap - space - unanswered else maxCount
+	local limit = math.min(math.floor(maxCount), free)
+	for _, part in candidates do
+		if #chosen >= limit then
+			break
+		end
+		if typeof(part) == "Instance" and part:IsA("BasePart") and part.Parent and not predicted[part]
+			and part:GetAttribute("Grabbable") == true and typeof(part:GetAttribute("Slot")) == "number" then
+			table.insert(chosen, part)
+		end
+	end
+	if #chosen == 0 then
+		return chosen, nil
+	end
+	local requestId: number? = nil
+	if withRequest then
+		requestSeq += 1
+		requestId = requestSeq
+	end
+	if holdBagHook then
+		holdBagHook()
+	end
+	predictGrab(chosen, requestId)
+	return chosen, requestId
+end
+predictPickup.Parent = script
 
 -- one predicted pickup did not happen: the item shows on the pile again and its flyer disappears (one that already
 -- landed was never counted, so the "+N" has nothing to give back)
@@ -917,5 +964,42 @@ grabFx.OnClientEvent:Connect(function(grabber: Player, cframes: { CFrame }, kind
 		if not already[index] then
 			spawnFlyer(cf, (index - 1) * STAGGER, own, if root and root:IsA("BasePart") then root else nil, kind)
 		end
+	end
+end)
+
+-- Other players' pickups, lighter (user 2026-11-13: the own pickups stay exactly as they are; the others' are simpler).
+-- The server (PickupFx) sends at most one message per grabber about every 0.25 s: how many items it took, how many of
+-- them gold bars and diamonds, and where. This client plays the rustle at the grabber and up to OTHERS_FLYERS generic
+-- flyers from that spot. Own pickups never come this way (they arrive through GrabFx above).
+local OTHERS_FLYERS = 3
+grabFxOthers.OnClientEvent:Connect(function(grabber: Player, centre: Vector3, count: number, gold: number?, diamond: number?)
+	if typeof(grabber) ~= "Instance" or not grabber:IsA("Player") or typeof(centre) ~= "Vector3" then
+		return
+	end
+	if typeof(count) ~= "number" or count ~= count or count < 1 then
+		return
+	end
+	local character = grabber.Character
+	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
+	if not root or not root:IsA("BasePart") then
+		return
+	end
+	playRemoteRustle(root)
+	-- the special items first, so a gold bar or a diamond in the handful shows
+	local kinds = {}
+	if typeof(diamond) == "number" and diamond >= 1 then
+		table.insert(kinds, "Diamond")
+	end
+	if typeof(gold) == "number" and gold >= 1 then
+		table.insert(kinds, "Gold")
+	end
+	local shown = math.min(math.floor(count), OTHERS_FLYERS)
+	while #kinds < shown do
+		table.insert(kinds, "Cash")
+	end
+	for i = 1, shown do
+		local offset = Vector3.new(math.random() - 0.5, math.random() * 0.5, math.random() - 0.5) * 2
+		local start = CFrame.new(centre + offset) * CFrame.Angles(math.random() * math.pi * 2, math.random() * math.pi * 2, 0)
+		spawnFlyer(start, (i - 1) * STAGGER, false, root, kinds[i])
 	end
 end)

@@ -21,9 +21,16 @@ export type Rig = {
 	BaseTransparency: { [MeshPart]: number },
 	LastSize: { [MeshPart]: Vector3 },
 	Hidden: { [MeshPart]: boolean },
-	CFrames: { CFrame },
+	CFrames: { CFrame }, -- the CFrame last written to each part (index = PartList index)
 	Needed: { [number]: boolean }, -- its parts' nodes and their ancestors
 	Order: { number }, -- the Needed nodes, parents first
+	-- Apply's incremental state (Agent A, 2026-11-13, performance audit): last local values and world transform per node,
+	-- which nodes changed this Apply, the origin/scale of the last Apply, and the reusable move lists
+	LT: { number }, LR: { number }, LS: { number },
+	WP: { [number]: Vector3 }, WR: { [number]: CFrame }, WS: { [number]: Vector3 },
+	Dirty: { [number]: boolean },
+	LastOrigin: CFrame?, LastScale: number?,
+	MoveParts: { MeshPart }, MoveCFs: { CFrame },
 }
 
 -- Roblox's GLB upload turns every mesh 180 degrees around Y (verified on asymmetric meshes), so undo it per part.
@@ -273,6 +280,11 @@ function GltfNodeAnim.new(data: Instance)
 			CFrames = {},
 			Needed = {},
 			Order = {},
+			LT = {}, LR = {}, LS = {},
+			WP = {}, WR = {}, WS = {},
+			Dirty = {},
+			LastOrigin = nil, LastScale = nil,
+			MoveParts = {}, MoveCFs = {},
 		}
 		for _, d in model:GetDescendants() do
 			local node = d:GetAttribute("Node")
@@ -301,49 +313,83 @@ function GltfNodeAnim.new(data: Instance)
 		return rig
 	end
 
-	local wpos: { Vector3 } = table.create(N)
-	local wrot: { CFrame } = table.create(N)
-	local wscl: { Vector3 } = table.create(N)
-
 	-- Places every rig part for pose p.
+	-- Incremental (Agent A, 2026-11-13, performance audit; results identical to placing everything): a node is
+	-- recomputed only when its local values in the pose, its parent, or the rig's origin / scale changed since the last
+	-- Apply on this rig, and only parts whose CFrame really changed are written (one BulkMoveTo with just those). A
+	-- machine idling with one moving lever no longer rewrites its 80 parts every frame, and a part that stands still fires
+	-- no CFrameChanged.
 	function self.Apply(rig: Rig, p: Pose)
 		local T, R, S = p.T, p.R, p.S
 		local k = rig.Scale
 		local originCF = rig.Origin.WorldCFrame
+		local all = originCF ~= rig.LastOrigin or k ~= rig.LastScale
+		rig.LastOrigin, rig.LastScale = originCF, k
+		local LT, LR, LS = rig.LT, rig.LR, rig.LS
+		local wpos, wrot, wscl, dirty = rig.WP, rig.WR, rig.WS, rig.Dirty
 		for _, i in rig.Order do
 			local par = nodes[i].P
 			local b3, b4 = (i - 1) * 3, (i - 1) * 4
-			local lp = Vector3.new(T[b3 + 1], T[b3 + 2], T[b3 + 3])
-			local lr = CFrame.new(0, 0, 0, R[b4 + 1], R[b4 + 2], R[b4 + 3], R[b4 + 4])
-			local ls = Vector3.new(S[b3 + 1], S[b3 + 2], S[b3 + 3])
-			if par == 0 then
-				wpos[i], wrot[i], wscl[i] = lp, lr, ls
-			else
-				wpos[i] = wpos[par] + wrot[par]:VectorToWorldSpace(lp * wscl[par])
-				wrot[i] = wrot[par] * lr
-				wscl[i] = wscl[par] * ls
+			local t1, t2, t3 = T[b3 + 1], T[b3 + 2], T[b3 + 3]
+			local r1, r2, r3, r4 = R[b4 + 1], R[b4 + 2], R[b4 + 3], R[b4 + 4]
+			local s1, s2, s3 = S[b3 + 1], S[b3 + 2], S[b3 + 3]
+			local changed = all or wpos[i] == nil or (par ~= 0 and dirty[par] == true)
+				or t1 ~= LT[b3 + 1] or t2 ~= LT[b3 + 2] or t3 ~= LT[b3 + 3]
+				or r1 ~= LR[b4 + 1] or r2 ~= LR[b4 + 2] or r3 ~= LR[b4 + 3] or r4 ~= LR[b4 + 4]
+				or s1 ~= LS[b3 + 1] or s2 ~= LS[b3 + 2] or s3 ~= LS[b3 + 3]
+			dirty[i] = changed
+			if changed then
+				LT[b3 + 1], LT[b3 + 2], LT[b3 + 3] = t1, t2, t3
+				LR[b4 + 1], LR[b4 + 2], LR[b4 + 3], LR[b4 + 4] = r1, r2, r3, r4
+				LS[b3 + 1], LS[b3 + 2], LS[b3 + 3] = s1, s2, s3
+				local lp = Vector3.new(t1, t2, t3)
+				local lr = CFrame.new(0, 0, 0, r1, r2, r3, r4)
+				local ls = Vector3.new(s1, s2, s3)
+				if par == 0 then
+					wpos[i], wrot[i], wscl[i] = lp, lr, ls
+				else
+					wpos[i] = wpos[par] + wrot[par]:VectorToWorldSpace(lp * wscl[par])
+					wrot[i] = wrot[par] * lr
+					wscl[i] = wscl[par] * ls
+				end
 			end
 		end
 		local cfs = rig.CFrames
+		local moveParts, moveCFs = rig.MoveParts, rig.MoveCFs
+		local n = 0
 		for j, part in rig.PartList do
 			local i = rig.PartNodes[j]
-			local m = nodes[i].M
-			local s = wscl[i]
-			local centre = wpos[i] + wrot[i]:VectorToWorldSpace(meshC[m] * s)
-			local size = meshZ[m] * s * k
-			size = Vector3.new(math.abs(size.X), math.abs(size.Y), math.abs(size.Z))
-			local hide = math.min(size.X, size.Y, size.Z) < MIN * 2
-			if hide ~= rig.Hidden[part] then
-				rig.Hidden[part] = hide
-				part.Transparency = if hide then 1 else rig.BaseTransparency[part]
+			if dirty[i] then
+				local m = nodes[i].M
+				local s = wscl[i]
+				local centre = wpos[i] + wrot[i]:VectorToWorldSpace(meshC[m] * s)
+				local size = meshZ[m] * s * k
+				size = Vector3.new(math.abs(size.X), math.abs(size.Y), math.abs(size.Z))
+				local hide = math.min(size.X, size.Y, size.Z) < MIN * 2
+				if hide ~= rig.Hidden[part] then
+					rig.Hidden[part] = hide
+					part.Transparency = if hide then 1 else rig.BaseTransparency[part]
+				end
+				if not hide and (rig.LastSize[part] - size).Magnitude > 1e-4 then
+					rig.LastSize[part] = size
+					part.Size = size
+				end
+				local cf = originCF * CFrame.new(centre * k) * wrot[i] * MESH_FIX
+				if cf ~= cfs[j] then
+					cfs[j] = cf
+					n += 1
+					moveParts[n] = part
+					moveCFs[n] = cf
+				end
 			end
-			if not hide and (rig.LastSize[part] - size).Magnitude > 1e-4 then
-				rig.LastSize[part] = size
-				part.Size = size
-			end
-			cfs[j] = originCF * CFrame.new(centre * k) * wrot[i] * MESH_FIX
 		end
-		workspace:BulkMoveTo(rig.PartList, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+		if n > 0 then
+			for x = #moveParts, n + 1, -1 do
+				moveParts[x] = nil
+				moveCFs[x] = nil
+			end
+			workspace:BulkMoveTo(moveParts, moveCFs, Enum.BulkMoveMode.FireCFrameChanged)
+		end
 	end
 
 	return self

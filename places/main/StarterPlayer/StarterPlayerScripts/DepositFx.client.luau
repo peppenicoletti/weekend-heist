@@ -3,7 +3,8 @@
 -- The server moves the money (Main auto-deposit on the Money Burn dais) and fires Remotes/DepositFx(player, machine,
 -- kinds). Every client queues the items and feeds them in pairs, one on each belt: each one drops onto the belt, rides
 -- the spinning rollers and slides through a glowing slot into the burn machine itself, with a burst of flame, sparks and
--- smoke and a furnace whoosh (Assets/Sounds/FurnaceFeed). Purely visual; about 4 items per second.
+-- smoke and a furnace whoosh (Assets/Sounds/FurnaceFeed). Purely visual; at most 4 items per second, and never ahead of
+-- the furnace (see spawnFromQueues).
 -- Instant feel (user 2026-11-12): the local player's own feed starts the moment they step on the pad, from the bag counts
 -- the server publishes (BagCash/BagGold/BagDiamond); the server's DepositFx for that same deposit is then skipped.
 -- Map pieces (Workspace/Casino/Map/MoneyBurn): the feed pad (part with attribute FeedMachine = machine name), Roller parts
@@ -33,6 +34,7 @@ local ENTER_TIME = 0.2 -- sliding through the slot into the machine
 local ROLLER_RADIUS = 0.35
 local ROLLER_PITCH = 1.07 -- distance between rollers (bump rhythm)
 local HEAT = Color3.fromRGB(255, 150, 70)
+local LEAD = 2 -- items that may ride ahead of the furnace, so a deposit starts the moment it is made
 
 type Line = {
 	Side: number,
@@ -253,12 +255,23 @@ local function feed(machine: Model, kinds: { string })
 	countChanged(q)
 end
 
--- takes the next pair from each queue whenever the belts have room for it
+-- takes the next pair from each queue whenever the belts have room for it and the furnace is ready for it.
+-- The furnace sets the pace too (user 2026-11-13: the items must keep going in for as long as the machine burns). The
+-- server's ItemsLeft is how many items are still to burn in the machine, in proportion to the money left. A pair goes
+-- onto the belts only once the furnace has burned enough for it (LEAD items may ride ahead), so a slow burn (gold bars
+-- and diamonds are worth more money per item) feeds slower instead of emptying the belts while the machine still burns.
+-- A fast burn changes nothing: the belts keep their speed and beat, and every item still rides in (user 2026-11-12).
 local function spawnFromQueues(now: number)
 	for machine, q in queues do
 		if #q.Kinds > 0 and now >= q.NextSpawn then
 			local lines = linesFor(machine)
-			if lines then
+			local left = machine:GetAttribute("ItemsLeft")
+			local want = if lines then math.min(#lines, #q.Kinds) else 0
+			-- items on the belts the furnace has not burned yet = left - #q.Kinds; a pair joins them while that stays <= LEAD
+			local allowed = if typeof(left) == "number" then #q.Kinds - (left - LEAD) else want
+			if lines and allowed < want then
+				q.Streaming = false -- waiting for the furnace: the pair it lets go starts fresh on the beat
+			elseif lines then
 				-- in a running stream the pairs keep an exact beat: a pair that comes a frame late starts that much further
 				-- along, so the gaps on the belts stay even at any frame rate
 				local late = if q.Streaming then math.min(now - q.NextSpawn, 0.1) else 0
@@ -386,10 +399,39 @@ player:GetAttributeChangedSignal("BagSpace"):Connect(function()
 	end
 end)
 
-depositFx.OnClientEvent:Connect(function(who: Player, machine: Model, kinds: { string })
+-- The server sends the items moved by kind ({ Cash = n, Gold = n, Diamond = n }: a full bag can be thousands of items,
+-- user 2026-11-13); an array of kind names is still accepted. Each client builds and shuffles its own list.
+local function toCounts(kinds: { [any]: any }): { [string]: number }
+	if kinds[1] ~= nil then
+		return countKinds(kinds :: any)
+	end
+	local counts = { Cash = 0, Gold = 0, Diamond = 0 }
+	for kind, n in kinds do
+		if (kind == "Cash" or kind == "Gold" or kind == "Diamond") and typeof(n) == "number" and n == n then
+			counts[kind] = math.clamp(math.floor(n), 0, 1000000)
+		end
+	end
+	return counts
+end
+local function shuffled(counts: { [string]: number }): { string }
+	local list = {}
+	for _, kind in { "Cash", "Gold", "Diamond" } do
+		for _ = 1, counts[kind] or 0 do
+			table.insert(list, kind)
+		end
+	end
+	for i = #list, 2, -1 do
+		local j = math.random(1, i)
+		list[i], list[j] = list[j], list[i]
+	end
+	return list
+end
+
+depositFx.OnClientEvent:Connect(function(who: Player, machine: Model, kinds: { [any]: any })
 	if typeof(machine) ~= "Instance" or not machine:IsA("Model") or typeof(kinds) ~= "table" then
 		return
 	end
+	local got = toCounts(kinds)
 	if who == player and localFeedSkip then
 		localFeedSkip = false -- already shown by the prediction
 		-- the server may have taken less (machine nearly full) or more (the bag changed meanwhile): the queue, and so
@@ -398,23 +440,25 @@ depositFx.OnClientEvent:Connect(function(who: Player, machine: Model, kinds: { s
 		localFeed = nil
 		if guess and guess.Machine == machine then
 			local q = queueFor(machine)
-			local got = countKinds(kinds)
 			for kind, n in guess.Counts do
 				if n > got[kind] then
 					unqueue(q, kind, n - got[kind])
 					noPredict[machine] = true -- it took only part of the bag
 				end
 			end
+			-- items it took beyond the guess join the queue, mixed
+			local extra = { Cash = 0, Gold = 0, Diamond = 0 }
 			for kind, n in got do
-				for _ = 1, n - (guess.Counts[kind] or 0) do
-					table.insert(q.Kinds, kind)
-				end
+				extra[kind] = math.max(0, n - (guess.Counts[kind] or 0))
+			end
+			for _, kind in shuffled(extra) do
+				table.insert(q.Kinds, kind)
 			end
 			countChanged(q)
 		end
 		return
 	end
-	feed(machine, kinds)
+	feed(machine, shuffled(got))
 end)
 
 local function easeInQuad(u: number): number

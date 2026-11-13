@@ -7,6 +7,8 @@
 --              For the buyer it waits until their Upgrade window (PlayerGui.FolkUpgrade) is closed, so it is not
 --              hidden behind the window (several purchases in one visit play it once). Other players see it at once.
 -- Clip changes crossfade over CROSSFADE seconds. Far away the machine updates less often or pauses.
+-- Out of the camera's view (Agent A, 2026-11-13, performance audit) the clips keep running exactly as before, only the
+-- parts are not placed; the first frame back in view places the current pose.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -18,6 +20,21 @@ local MachineSFX = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild
 
 local CROSSFADE = 0.15
 local NEAR, FAR = 120, 300
+local VIEW_RADIUS = 8 -- studs around the kiosk (4 studs above its origin) that must be out of view to skip placing it
+
+-- true when a sphere (centre, radius) can be on screen: inside the cone that reaches the view's corners
+local function inView(cam: Camera, centre: Vector3, radius: number): boolean
+	local cf = cam.CFrame
+	local to = centre - cf.Position
+	local d = to.Magnitude
+	if d <= radius then
+		return true
+	end
+	local vp = cam.ViewportSize
+	local aspect = if vp.Y > 0 then vp.X / vp.Y else 16 / 9
+	local limit = math.atan(math.tan(math.rad(cam.FieldOfView) / 2) * math.sqrt(1 + aspect * aspect)) + math.asin(radius / d)
+	return limit >= math.pi or cf.LookVector:Dot(to) >= d * math.cos(limit)
+end
 
 local casino = workspace:WaitForChild("Casino")
 local localPlayer = Players.LocalPlayer
@@ -127,7 +144,7 @@ task.spawn(function()
 	end)
 end)
 
-local function step(dt: number)
+local function step(dt: number, visible: boolean)
 	local r = rig
 	if not r then
 		return
@@ -152,7 +169,9 @@ local function step(dt: number)
 	else
 		Anim.CopyPose(pose, out)
 	end
-	Anim.Apply(r, out)
+	if visible then
+		Anim.Apply(r, out)
+	end
 end
 
 RunService.RenderStepped:Connect(function(dt)
@@ -175,5 +194,5 @@ RunService.RenderStepped:Connect(function(dt)
 	skip = 0
 	local d = math.min(acc, 0.25)
 	acc = 0
-	step(d)
+	step(d, cam == nil or inView(cam, r.Origin.WorldPosition + Vector3.new(0, 4, 0), VIEW_RADIUS))
 end)

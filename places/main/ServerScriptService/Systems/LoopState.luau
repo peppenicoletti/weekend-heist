@@ -61,7 +61,7 @@ end
 -- Developer override (user 2026-11-12): a bigger bag for the owner's account, for testing. Studio only, so live players
 -- are never affected. UserId -> bag capacity in item spots.
 local DEV_BAG_CAPACITY: { [number]: number } = {
-	[3589758511] = 500, -- pep_penicoletti
+	[3589758511] = 20_000, -- pep_penicoletti (user 2026-11-13: 20k for testing; was 500)
 }
 -- Stat overrides for testing (user 2026-11-12), same rules: owner's account, Studio only. UserId -> { Stat = value }.
 local DEV_STATS: { [number]: { [string]: number } } = {
@@ -77,7 +77,7 @@ local DEV_START_TOKENS: { [number]: number } = {
 -- Studio only: on live servers this account starts at 0 like everyone else.
 local STUDIO_START_TOKENS: { [number]: number } = {
 	[3589751967] = 50_000, -- Kristo_fermici
-	[3589758511] = 50_000, -- pep_penicoletti (Agent A's user, 2026-11-13: "io sono pep_penicoletti"; Studio only)
+	[3589758511] = 200_000, -- pep_penicoletti (Agent A's user, 2026-11-13: "io sono pep_penicoletti"; Studio only; 200k for testing, was 50k)
 }
 local IS_STUDIO = game:GetService("RunService"):IsStudio()
 local function devStats(player: Player): { [string]: number }?
@@ -89,32 +89,55 @@ local function bagCapacity(player: Player, data: PlayerData): number
 	return if dev then math.max(capacity, dev) else capacity
 end
 
+-- Values last written per player (Agent A, 2026-11-13, performance audit): a publish (every grab, deposit, payout...)
+-- writes only the attributes that changed instead of all of them (about 50), and a dev override is applied before the
+-- write, so a stat no longer flips to its base value and back on every publish. Only publishPlayer writes these names.
+local published: { [Player]: { [string]: any } } = {}
+local UP_NAME: { [string]: string } = {}
+for id in UPGRADE_DEFS do
+	UP_NAME[id] = "Up_" .. id
+end
+local function set(player: Player, cache: { [string]: any }, name: string, value: any)
+	if cache[name] ~= value then
+		cache[name] = value
+		player:SetAttribute(name, value)
+	end
+end
+
 local function publishPlayer(player: Player, data: PlayerData)
-	local level = LoopConfig.BagLevels[data.BagLevel]
-	player:SetAttribute("BagMoney", data.Bag)
-	player:SetAttribute("BagSpace", data.Space)
-	player:SetAttribute("BagCash", data.Items.Cash or 0)
-	player:SetAttribute("BagGold", data.Items.Gold or 0)
-	player:SetAttribute("BagDiamond", data.Items.Diamond or 0)
-	player:SetAttribute("BagLevel", data.BagLevel)
-	player:SetAttribute("BagCapacity", bagCapacity(player, data))
-	player:SetAttribute("Tokens", data.Tokens)
-	player:SetAttribute("Gems", data.Gems)
-	player:SetAttribute("Tool", data.Tool)
-	player:SetAttribute("UpgradeCount", data.UpgradeCount)
+	local cache = published[player]
+	if not cache then
+		cache = {}
+		published[player] = cache
+	end
+	set(player, cache, "BagMoney", data.Bag)
+	set(player, cache, "BagSpace", data.Space)
+	set(player, cache, "BagCash", data.Items.Cash or 0)
+	set(player, cache, "BagGold", data.Items.Gold or 0)
+	set(player, cache, "BagDiamond", data.Items.Diamond or 0)
+	set(player, cache, "BagLevel", data.BagLevel)
+	set(player, cache, "BagCapacity", bagCapacity(player, data))
+	set(player, cache, "Tokens", data.Tokens)
+	set(player, cache, "Gems", data.Gems)
+	set(player, cache, "Tool", data.Tool)
+	set(player, cache, "UpgradeCount", data.UpgradeCount)
 	-- every upgrade: its level (Up_<Id>) and, for general upgrades and the equipped tool's, its stat value
+	local dev = devStats(player)
 	for id, def in UPGRADE_DEFS do
 		local lv = data.Levels[id] or 1
-		player:SetAttribute("Up_" .. id, lv)
+		set(player, cache, UP_NAME[id], lv)
 		local tool = UPGRADE_TOOL[id]
 		if not tool or tool == data.Tool then
-			player:SetAttribute(def.Stat, def.Levels[lv].Value)
+			local value = def.Levels[lv].Value
+			if dev and dev[def.Stat] ~= nil then
+				value = dev[def.Stat]
+			end
+			set(player, cache, def.Stat, value)
 		end
 	end
-	local dev = devStats(player)
 	if dev then
 		for stat, value in dev do
-			player:SetAttribute(stat, value)
+			set(player, cache, stat, value)
 		end
 	end
 end
@@ -171,6 +194,7 @@ function LoopState.RemovePlayer(player: Player): number
 	local returned = data.Bag
 	vault += returned
 	playerData[player] = nil
+	published[player] = nil
 	dirty = true
 	return returned
 end
@@ -247,27 +271,53 @@ function LoopState.TakeFromVault(player: Player, items: { [string]: number } | n
 	return money
 end
 
--- Player's bag -> a machine's queue. Returns the amount actually moved.
-function LoopState.MoveBagToMachine(player: Player, maxAmount: number): (number, { [string]: number })
-	-- whole items only: everything if it fits, otherwise the most valuable items that fit in maxAmount
+-- Player's bag -> a machine's queue, at most maxItems items: the machine's free room, counted in items (a gold bar or a
+-- diamond is one item like a bundle, user 2026-11-13). Everything if it fits; otherwise a share of every kind in
+-- proportion to the bag (the leftover places go to the largest remainders), so the furnace takes a natural mix instead
+-- of only the most valuable items. Returns the money moved and the items moved by kind.
+function LoopState.MoveBagToMachine(player: Player, maxItems: number): (number, { [string]: number })
 	local data = playerData[player]
 	local movedItems = { Cash = 0, Gold = 0, Diamond = 0 }
-	if not data or maxAmount <= 0 or data.Bag <= 0 then
+	if not data or maxItems < 1 or data.Bag <= 0 then
 		return 0, movedItems
 	end
+	local count = 0
+	for _, n in data.Items do
+		count += n
+	end
 	local amount = 0
-	if data.Bag <= maxAmount then
+	if count <= maxItems then
 		amount = data.Bag
 		for kind, n in data.Items do movedItems[kind] = n end
 		data.Items = { Cash = 0, Gold = 0, Diamond = 0 }
 		data.Space = 0
 	else
+		local take = math.floor(maxItems)
+		local rest: { [string]: number } = {}
+		local used = 0
 		for _, kind in ITEM_ORDER do
-			local have = data.Items[kind] or 0
-			local n = math.min(have, math.floor((maxAmount - amount) / ITEM_VALUE[kind]))
+			local exact = (data.Items[kind] or 0) * take / count
+			local n = math.floor(exact)
+			movedItems[kind] = n
+			rest[kind] = exact - n
+			used += n
+		end
+		local byRest = table.clone(ITEM_ORDER)
+		table.sort(byRest, function(a, b)
+			return rest[a] > rest[b]
+		end)
+		for _, kind in byRest do
+			if used >= take then
+				break
+			end
+			if rest[kind] > 0 then
+				movedItems[kind] += 1
+				used += 1
+			end
+		end
+		for kind, n in movedItems do
 			if n > 0 then
-				movedItems[kind] = n
-				data.Items[kind] = have - n
+				data.Items[kind] -= n
 				data.Space -= n * ITEM_SPOTS[kind]
 				amount += n * ITEM_VALUE[kind]
 			end
