@@ -58,12 +58,46 @@ local function carried(): number
 	return sum
 end
 
+-- Developer override (user 2026-11-12): a bigger bag for the owner's account, for testing. Studio only, so live players
+-- are never affected. UserId -> bag capacity in item spots.
+local DEV_BAG_CAPACITY: { [number]: number } = {
+	[3589758511] = 500, -- pep_penicoletti
+}
+-- Stat overrides for testing (user 2026-11-12), same rules: owner's account, Studio only. UserId -> { Stat = value }.
+local DEV_STATS: { [number]: { [string]: number } } = {
+	[3589758511] = { GrabBundles = 3, GrabCooldown = 0.3 }, -- pep_penicoletti
+}
+-- Starting tokens (user 2026-11-13): owner's account ONLY, in Studio AND on live servers (user to Agent B: "permanently,
+-- only my account"). Every other player starts at 0. Tokens are not saved yet, so this is the amount at every join.
+-- UserId -> tokens.
+local DEV_START_TOKENS: { [number]: number } = {
+	[529768893] = 50_000, -- Dkezo (the user's own account, user 2026-11-13: "my account is Dkezo, not pep_penicoletti")
+}
+-- Studio playtests run as the account logged into Studio, Kristo_fermici (user 2026-11-13: tokens in Studio playtests too).
+-- Studio only: on live servers this account starts at 0 like everyone else.
+local STUDIO_START_TOKENS: { [number]: number } = {
+	[3589751967] = 50_000, -- Kristo_fermici
+	[3589758511] = 50_000, -- pep_penicoletti (Agent A's user, 2026-11-13: "io sono pep_penicoletti"; Studio only)
+}
+local IS_STUDIO = game:GetService("RunService"):IsStudio()
+local function devStats(player: Player): { [string]: number }?
+	return if IS_STUDIO then DEV_STATS[player.UserId] else nil
+end
+local function bagCapacity(player: Player, data: PlayerData): number
+	local capacity = LoopConfig.BagLevels[data.BagLevel].Capacity
+	local dev = if IS_STUDIO then DEV_BAG_CAPACITY[player.UserId] else nil
+	return if dev then math.max(capacity, dev) else capacity
+end
+
 local function publishPlayer(player: Player, data: PlayerData)
 	local level = LoopConfig.BagLevels[data.BagLevel]
 	player:SetAttribute("BagMoney", data.Bag)
 	player:SetAttribute("BagSpace", data.Space)
+	player:SetAttribute("BagCash", data.Items.Cash or 0)
+	player:SetAttribute("BagGold", data.Items.Gold or 0)
+	player:SetAttribute("BagDiamond", data.Items.Diamond or 0)
 	player:SetAttribute("BagLevel", data.BagLevel)
-	player:SetAttribute("BagCapacity", level.Capacity)
+	player:SetAttribute("BagCapacity", bagCapacity(player, data))
 	player:SetAttribute("Tokens", data.Tokens)
 	player:SetAttribute("Gems", data.Gems)
 	player:SetAttribute("Tool", data.Tool)
@@ -75,6 +109,12 @@ local function publishPlayer(player: Player, data: PlayerData)
 		local tool = UPGRADE_TOOL[id]
 		if not tool or tool == data.Tool then
 			player:SetAttribute(def.Stat, def.Levels[lv].Value)
+		end
+	end
+	local dev = devStats(player)
+	if dev then
+		for stat, value in dev do
+			player:SetAttribute(stat, value)
 		end
 	end
 end
@@ -116,7 +156,7 @@ function LoopState.AddPlayer(player: Player)
 	if playerData[player] then
 		return
 	end
-	local data: PlayerData = { Bag = 0, Items = { Cash = 0, Gold = 0, Diamond = 0 }, Space = 0, BagLevel = 1, Tokens = 0, TokenCarry = 0, Gems = 0, Tool = LoopConfig.Upgrades.DefaultTool, Levels = {}, UpgradeCount = 0 }
+	local data: PlayerData = { Bag = 0, Items = { Cash = 0, Gold = 0, Diamond = 0 }, Space = 0, BagLevel = 1, Tokens = DEV_START_TOKENS[player.UserId] or (if IS_STUDIO then STUDIO_START_TOKENS[player.UserId] else nil) or 0, TokenCarry = 0, Gems = 0, Tool = LoopConfig.Upgrades.DefaultTool, Levels = {}, UpgradeCount = 0 }
 	playerData[player] = data
 	publishPlayer(player, data)
 end
@@ -163,7 +203,7 @@ function LoopState.GetBagCapacity(player: Player): number
 	if not data then
 		return 0
 	end
-	return LoopConfig.BagLevels[data.BagLevel].Capacity
+	return bagCapacity(player, data)
 end
 
 function LoopState.GetVault(): number
@@ -208,15 +248,17 @@ function LoopState.TakeFromVault(player: Player, items: { [string]: number } | n
 end
 
 -- Player's bag -> a machine's queue. Returns the amount actually moved.
-function LoopState.MoveBagToMachine(player: Player, maxAmount: number): number
+function LoopState.MoveBagToMachine(player: Player, maxAmount: number): (number, { [string]: number })
 	-- whole items only: everything if it fits, otherwise the most valuable items that fit in maxAmount
 	local data = playerData[player]
+	local movedItems = { Cash = 0, Gold = 0, Diamond = 0 }
 	if not data or maxAmount <= 0 or data.Bag <= 0 then
-		return 0
+		return 0, movedItems
 	end
 	local amount = 0
 	if data.Bag <= maxAmount then
 		amount = data.Bag
+		for kind, n in data.Items do movedItems[kind] = n end
 		data.Items = { Cash = 0, Gold = 0, Diamond = 0 }
 		data.Space = 0
 	else
@@ -224,20 +266,21 @@ function LoopState.MoveBagToMachine(player: Player, maxAmount: number): number
 			local have = data.Items[kind] or 0
 			local n = math.min(have, math.floor((maxAmount - amount) / ITEM_VALUE[kind]))
 			if n > 0 then
+				movedItems[kind] = n
 				data.Items[kind] = have - n
 				data.Space -= n * ITEM_SPOTS[kind]
 				amount += n * ITEM_VALUE[kind]
 			end
 		end
 		if amount <= 0 then
-			return 0
+			return 0, movedItems
 		end
 	end
 	data.Bag -= amount
 	inMachines += amount
 	publishPlayer(player, data)
 	dirty = true
-	return amount
+	return amount, movedItems
 end
 
 -- Machine queue -> burned. Integer amounts only, so Burned can reach Total exactly.
@@ -298,8 +341,23 @@ function LoopState.GetTool(player: Player): string
 	return if data then data.Tool else LoopConfig.Upgrades.DefaultTool
 end
 
+-- Equips a tool (Agent B, 2026-11-12): the Hand or one of ReplicatedStorage.Shared.Tools.ToolConfig's tools.
+-- Ownership is checked by the caller (ToolSystem). Publishes Tool and the equipped tool's upgrade stats.
+function LoopState.SetTool(player: Player, tool: string)
+	local data = playerData[player]
+	if not data or data.Tool == tool then
+		return
+	end
+	data.Tool = tool
+	publishPlayer(player, data)
+end
+
 -- A stat's current value for this player: general upgrades, or the equipped tool's upgrades.
 function LoopState.GetStat(player: Player, stat: string, fallback: number?): number
+	local dev = devStats(player)
+	if dev and dev[stat] then
+		return dev[stat]
+	end
 	local data = playerData[player]
 	if data then
 		for id, def in UPGRADE_DEFS do

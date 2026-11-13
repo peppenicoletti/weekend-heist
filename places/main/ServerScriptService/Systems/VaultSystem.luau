@@ -43,7 +43,7 @@ local template: BasePart
 local goldTemplate: BasePart
 local diamondTemplate: BasePart
 local mountainFolder: Folder
-local lastGrab: { [Player]: number } = {}
+local grabCredit: { [Player]: { Tokens: number, At: number } } = {} -- grab cooldown as a small token bucket (see Grab)
 
 type Layer = { CellX: number, CellZ: number, Offset: number, Map: { [number]: number }, Y: number }
 
@@ -443,8 +443,21 @@ local function removeSlot(id: number)
 end
 
 -- Validated grab request from a client. Returns the taken CFrames and their kinds ("Cash" / "Gold" / "Diamond").
-function VaultSystem.Grab(player: Player, slotId: unknown): ({ CFrame }?, { string }?)
+local GRAB_EARLY = 0.2 -- seconds of client/server jitter tolerated on the grab cooldown
+-- The cooldown is a small token bucket: one grab per cooldown in the long run, but up to GRAB_BURST requests may arrive
+-- together. After a network hiccup the client's grabs (sent on time) reach the server bunched; refusing them made the
+-- client's predicted pickups go back on the pile (user 2026-11-12, the "+N" going back down).
+local GRAB_BURST = 3
+
+-- `extra`: the other slots the client predicted for a multi-grab (Bigger Grab). Each one is validated (grabbable, near the
+-- aimed slot, in reach, fits the bag); the rest are picked by the server as before. This keeps client and server in sync.
+local EXTRA_RADIUS = 3.7
+function VaultSystem.Grab(player: Player, slotId: unknown, extra: unknown?): ({ CFrame }?, { string }?)
 	if LoopState.IsCompleted() then
+		return nil
+	end
+	-- the Hand grabs only while it is the equipped tool (Agent B, 2026-11-12: tools 2-9 collect through ToolSystem)
+	if LoopState.GetTool(player) ~= LoopConfig.Upgrades.DefaultTool then
 		return nil
 	end
 	if typeof(slotId) ~= "number" or slotId ~= slotId or slotId % 1 ~= 0 or slotId < 1 or slotId > slotCount then
@@ -452,7 +465,16 @@ function VaultSystem.Grab(player: Player, slotId: unknown): ({ CFrame }?, { stri
 	end
 	local now = os.clock()
 	-- cooldown and reach come from the player's equipped tool and its upgrades
-	if now - (lastGrab[player] or 0) < LoopState.GetStat(player, "GrabCooldown", LoopConfig.GrabCooldown) - 0.05 then
+	local cooldown = math.max(0.05, LoopState.GetStat(player, "GrabCooldown", LoopConfig.GrabCooldown))
+	local credit = grabCredit[player]
+	if not credit then
+		credit = { Tokens = GRAB_BURST, At = now }
+		grabCredit[player] = credit
+	end
+	credit.Tokens = math.min(GRAB_BURST, credit.Tokens + (now - credit.At) / cooldown) -- one token per cooldown
+	credit.At = now
+	-- network jitter: a grab may also arrive up to GRAB_EARLY s early (the bucket then dips a little below zero)
+	if credit.Tokens < 1 - math.min(GRAB_EARLY, cooldown * 0.4) / cooldown then
 		return nil
 	end
 	local data = LoopState.GetPlayer(player)
@@ -471,7 +493,7 @@ function VaultSystem.Grab(player: Player, slotId: unknown): ({ CFrame }?, { stri
 	if (eye - slotCFrame[id].Position).Magnitude > range + 2 then
 		return nil
 	end
-	lastGrab[player] = now
+	credit.Tokens -= 1
 
 	local free = LoopState.GetBagFree(player)
 	if free < 1 then
@@ -484,7 +506,42 @@ function VaultSystem.Grab(player: Player, slotId: unknown): ({ CFrame }?, { stri
 	local kinds: { string } = {}
 	local money = 0
 	local items = { Cash = 0, Gold = 0, Diamond = 0 }
-	for _, n in collectBundles(id, count, eye, free, range) do
+	local chosen: { number } = {}
+	local chosenSet: { [number]: boolean } = {}
+	local left = free
+	local function choose(n: number)
+		chosenSet[n] = true
+		left -= slotSpots(n)
+		table.insert(chosen, n)
+	end
+	if parts[id] and isGrabbable(id) and slotSpots(id) <= left then
+		choose(id)
+		if typeof(extra) == "table" then
+			for _, e in extra :: { any } do
+				if #chosen >= count then
+					break
+				end
+				if typeof(e) == "number" and e == e and e % 1 == 0 and e >= 1 and e <= slotCount and not chosenSet[e]
+					and parts[e] and isGrabbable(e) and slotSpots(e) <= left
+					and (slotCFrame[e].Position - slotCFrame[id].Position).Magnitude <= EXTRA_RADIUS
+					and (slotCFrame[e].Position - eye).Magnitude <= range + 2
+				then
+					choose(e)
+				end
+			end
+		end
+	end
+	if #chosen < count then
+		for _, n in collectBundles(id, count + #chosen, eye, left, range) do
+			if #chosen >= count then
+				break
+			end
+			if not chosenSet[n] and slotSpots(n) <= left then
+				choose(n)
+			end
+		end
+	end
+	for _, n in chosen do
 		taken[#taken + 1] = slotCFrame[n]
 		kinds[#kinds + 1] = if slotDiamond[n] then "Diamond" elseif slotGold[n] then "Gold" else "Cash"
 		money += slotValue[n]
@@ -498,6 +555,41 @@ function VaultSystem.Grab(player: Player, slotId: unknown): ({ CFrame }?, { stri
 	LoopState.TakeFromVault(player, items)
 	if LoopState.GetVault() <= 0 then
 		LoopState.Notify(player, "The vault is empty")
+	end
+	return taken, kinds
+end
+
+-- Tools 2-9 (Agent B, 2026-11-12, ToolSystem): takes up to `maxCount` of the given slots, in the given order, for one
+-- player. ToolSystem has already checked reach and the tool's area; each slot is re-checked here (still there,
+-- grabbable, fits the bag). Same accounting as Grab. Returns the CFrames and kinds actually taken (empty if none).
+function VaultSystem.TakeSlots(player: Player, ids: { number }, maxCount: number): ({ CFrame }, { string })
+	local taken: { CFrame } = {}
+	local kinds: { string } = {}
+	if LoopState.IsCompleted() or maxCount < 1 then
+		return taken, kinds
+	end
+	local left = LoopState.GetBagFree(player)
+	local items = { Cash = 0, Gold = 0, Diamond = 0 }
+	for _, id in ids do
+		if #taken >= maxCount or left < 1 then
+			break
+		end
+		if typeof(id) == "number" and id == id and id % 1 == 0 and id >= 1 and id <= slotCount
+			and parts[id] and isGrabbable(id) and slotSpots(id) <= left
+		then
+			left -= slotSpots(id)
+			local kind = if slotDiamond[id] then "Diamond" elseif slotGold[id] then "Gold" else "Cash"
+			taken[#taken + 1] = slotCFrame[id]
+			kinds[#kinds + 1] = kind
+			items[kind] += 1
+			removeSlot(id)
+		end
+	end
+	if #taken > 0 then
+		LoopState.TakeFromVault(player, items)
+		if LoopState.GetVault() <= 0 then
+			LoopState.Notify(player, "The vault is empty")
+		end
 	end
 	return taken, kinds
 end
@@ -524,7 +616,7 @@ function VaultSystem.Restore(amount: number)
 end
 
 function VaultSystem.RemovePlayer(player: Player)
-	lastGrab[player] = nil
+	grabCredit[player] = nil
 end
 
 -- Debug/test helper.

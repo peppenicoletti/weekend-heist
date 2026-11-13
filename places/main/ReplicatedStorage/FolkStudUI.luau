@@ -176,15 +176,27 @@ function M.heist(parent, cfg)
 	text(cs, "Tokens", "0", 80, 38, 40, 5, hex("FFE600"), "left")
 	sticker(cs, "GemIcon", cfg.gemIcon, 36, 110, 62, 4, nil, thin[cfg.gemIcon])
 	text(cs, "Gems", "0", 80, 110, 40, 5, hex("2FD0FF"), "left")
+	-- bottom centre: the equipped tool in a nearly transparent slot. Its faint white fill drains on every pickup and
+	-- refills bottom to top over the grab cooldown (MountainGrab drives Slot.Fill); full = ready to grab again
+	local tool = new("Frame", { Name = "ToolSlot", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -22), Size = UDim2.fromOffset(104, 104) }, gui)
+	new("UIScale", { Name = "Fit" }, tool)
+	local ts = new("Frame", { Name = "Stage", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1) }, tool)
+	new("UIScale", { Name = "Pop" }, ts)
+	local slot = new("CanvasGroup", { Name = "Slot", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(96, 96), BackgroundColor3 = BLACK, BackgroundTransparency = 0.72, ZIndex = 3 }, ts)
+	round(slot, 16)
+	new("UIStroke", { Name = "Outline", Thickness = 2, Color = WHITE, Transparency = 0.55, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, slot)
+	new("Frame", { Name = "Fill", AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BackgroundTransparency = 0.8, ZIndex = 3 }, slot)
+	new("ImageLabel", { Name = "Icon", BackgroundTransparency = 1, Image = cfg.toolIcon or "", ScaleType = Enum.ScaleType.Fit, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(74, 74), ZIndex = 5 }, ts)
 
 	-- crosshair: the first-person aim point
 	local dot = new("Frame", { Name = "Crosshair", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = WHITE, ZIndex = 8 }, gui)
 	round(dot, 4); ink(dot, 2)
 
-	-- combo counter under the crosshair (MountainGrab drives it)
-	local combo = new("CanvasGroup", { Name = "Combo", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0.5, 22), Size = UDim2.fromOffset(360, 64), GroupTransparency = 1, ZIndex = 8 }, gui)
+	-- pickup counter "+N" (items/bag spots added) just above the bag numbers, bottom left (user 2026-11-12: no longer
+	-- under the crosshair, no $). MountainGrab drives it; it sits inside Stats.Stage so it scales and punches with the bag.
+	local combo = new("CanvasGroup", { Name = "Combo", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromOffset(96, -14), Size = UDim2.fromOffset(220, 60), GroupTransparency = 1, ZIndex = 8 }, st)
 	new("UIScale", { Name = "Pop" }, combo)
-	text(combo, "Text", "+$0", 180, 30, 40, 9, M.COLOR.lime[1])
+	text(combo, "Text", "+0", 4, 30, 38, 9, M.COLOR.lime[1], "left")
 
 	-- notice: white text on a dark band that fades out at both ends
 	local notice = new("CanvasGroup", { Name = "Notice", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.7), Size = UDim2.fromOffset(780, 60), GroupTransparency = 1, ZIndex = 8 }, gui)

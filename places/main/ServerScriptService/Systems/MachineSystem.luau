@@ -12,10 +12,27 @@ local LoopState = require(script.Parent.LoopState)
 
 local MachineSystem = {}
 
-type Batch = { Size: number, Remaining: number, Rate: number } -- Rate: the depositor's BurnSpeed
+type Batch = { Size: number, Remaining: number, Rate: number, Values: { number }, Into: number, Count: number? } -- Rate: the depositor's BurnSpeed
+-- Values: the value of every item still unburned in this batch (in burn order); Into: money already burned of Values[1].
+-- The machine publishes how many items are still inside as the model attribute ItemsLeft (shown above it).
+local ITEM_VALUE = { Cash = LoopConfig.BundleValue, Gold = LoopConfig.Gold.Value, Diamond = LoopConfig.Diamond.Value }
+-- Shown count = each batch's items scaled by the share of its money still unburned (rounded up). It counts down
+-- steadily and never stalls on a gold bar or diamond (user 2026-11-12: the exact per-item count looked stuck).
+local function itemsLeft(machine: any): number
+	local n = 0
+	for _, batch in machine.Queue do
+		local count = batch.Count or #batch.Values
+		if batch.Size > 0 and batch.Remaining > 0 then
+			n += math.ceil(count * batch.Remaining / batch.Size - 1e-6)
+		end
+	end
+	return n
+end
 type Machine = {
 	Model: Model,
 	Queue: { Batch },
+	Unpaid: number?, -- money burned since the last payout (tokens are paid every second while burning)
+	PayTimer: number?,
 	Queued: number, -- total money still in this machine
 	BurnCarry: number, -- fractional money not yet burned (only whole units are burned)
 	TokenCarry: number, -- money not yet converted into a whole token
@@ -64,45 +81,75 @@ function MachineSystem.Init(casino: Folder)
 			}
 			machines[model] = machine
 			model:SetAttribute("Burning", false) -- read by clients for machine sounds (Agent A)
+		model:SetAttribute("ItemsLeft", 0) -- items still inside, shown above the machine (Agent A)
 			model:SetAttribute("BatchesCompleted", 0) -- read by clients for machine animations (Agent B)
 			refreshLabel(machine)
 		end
 	end
 end
 
-function MachineSystem.Deposit(player: Player, prompt: ProximityPrompt)
+-- Bag -> machine. `quiet` skips the notices (auto-deposit runs every few frames while a player stands on the dais).
+-- Returns the money moved and the items moved by kind.
+function MachineSystem.DepositInto(player: Player, model: Model, quiet: boolean?): (number, { [string]: number }?)
 	if LoopState.IsCompleted() then
-		return
+		return 0, nil
 	end
-	local model = prompt:FindFirstAncestorOfClass("Model")
-	local machine = if model then machines[model] else nil
+	local machine = machines[model]
 	local data = LoopState.GetPlayer(player)
 	if not machine or not data then
-		return
+		return 0, nil
 	end
 	if data.Bag <= 0 then
-		LoopState.Notify(player, "Your bag is empty: grab cash in the vault")
-		return
+		if not quiet then LoopState.Notify(player, "Your bag is empty: grab cash in the vault") end
+		return 0, nil
 	end
 	local free = LoopConfig.MachineCapacity - machine.Queued
 	if free <= 0 then
-		LoopState.Notify(player, "This machine is full: wait for it to burn")
-		return
+		if not quiet then LoopState.Notify(player, "This machine is full: wait for it to burn") end
+		return 0, nil
 	end
-	local moved = LoopState.MoveBagToMachine(player, free)
+	local moved, items = LoopState.MoveBagToMachine(player, free)
 	if moved > 0 then
-		table.insert(machine.Queue, { Size = moved, Remaining = moved, Rate = LoopState.GetStat(player, "BurnSpeed", 1) })
+		local values = {}
+		for kind, n in items or {} do
+			for _ = 1, n do
+				table.insert(values, ITEM_VALUE[kind] or LoopConfig.BundleValue)
+			end
+		end
+		for i = #values, 2, -1 do
+			local j = math.random(1, i)
+			values[i], values[j] = values[j], values[i]
+		end
+		table.insert(machine.Queue, { Size = moved, Remaining = moved, Rate = LoopState.GetStat(player, "BurnSpeed", 1), Values = values, Into = 0, Count = #values })
 		machine.Queued += moved
+		machine.Model:SetAttribute("ItemsLeft", itemsLeft(machine))
 		machine.Model:SetAttribute("Burning", true)
 		refreshLabel(machine)
+	end
+	return moved, items
+end
+
+function MachineSystem.Deposit(player: Player, prompt: ProximityPrompt)
+	local model = prompt:FindFirstAncestorOfClass("Model")
+	if model then
+		MachineSystem.DepositInto(player, model)
+	end
+end
+
+-- Tokens are credited every second for what burned in that second (user 2026-11-12), not at the end of a batch.
+local PAY_EVERY = 1
+local function payBurned(machine: Machine)
+	local money = (machine.Unpaid or 0) + machine.TokenCarry
+	local tokens = math.floor(money / LoopConfig.MoneyPerToken)
+	machine.TokenCarry = money - tokens * LoopConfig.MoneyPerToken
+	machine.Unpaid = 0
+	machine.PayTimer = 0
+	if tokens > 0 then
+		LoopState.GiveTokensToAll(tokens)
 	end
 end
 
 local function finishBatch(machine: Machine, batch: Batch)
-	local money = batch.Size + machine.TokenCarry
-	local tokens = math.floor(money / LoopConfig.MoneyPerToken)
-	machine.TokenCarry = money - tokens * LoopConfig.MoneyPerToken
-	LoopState.GiveTokensToAll(tokens)
 	local model = machine.Model -- one-shot Complete/Jackpot animation on clients (Agent B)
 	model:SetAttribute("BatchesCompleted", ((model:GetAttribute("BatchesCompleted") :: number?) or 0) + 1)
 end
@@ -121,12 +168,35 @@ function MachineSystem.Step(dt: number)
 				machine.Queued -= take
 				budget -= take
 				LoopState.Burn(take)
+				machine.Unpaid = (machine.Unpaid or 0) + take
+				-- an item is gone once its whole value has burned
+				batch.Into += take
+				local before = #batch.Values
+				while #batch.Values > 0 and batch.Into >= batch.Values[1] do
+					batch.Into -= batch.Values[1]
+					table.remove(batch.Values, 1)
+				end
+				if batch.Remaining <= 0 then
+					table.clear(batch.Values)
+				end
+				if #batch.Values ~= before then
+					machine.Model:SetAttribute("ItemsLeft", itemsLeft(machine))
+				end
 				if batch.Remaining <= 0 then
 					table.remove(machine.Queue, 1)
 					finishBatch(machine, batch)
 				end
 			end
+			local shown = itemsLeft(machine)
+			if shown ~= machine.Model:GetAttribute("ItemsLeft") then
+				machine.Model:SetAttribute("ItemsLeft", shown)
+			end
+			machine.PayTimer = (machine.PayTimer or 0) + dt
+			if machine.PayTimer >= PAY_EVERY or machine.Queued <= 0 then
+				payBurned(machine)
+			end
 			if machine.Queued <= 0 then
+				machine.Model:SetAttribute("ItemsLeft", 0)
 				machine.BurnCarry = 0
 				machine.Model:SetAttribute("Burning", false)
 			end

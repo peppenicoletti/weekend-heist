@@ -32,6 +32,9 @@ grabFx.Parent = remotes
 local buyUpgrade = Instance.new("RemoteEvent") -- client -> server: the Upgrade window's buy button (arg: upgrade id)
 buyUpgrade.Name = "BuyUpgrade"
 buyUpgrade.Parent = remotes
+local depositFx = Instance.new("RemoteEvent") -- server -> all clients: (player, machine model, item kinds) for the conveyor feed
+depositFx.Name = "DepositFx"
+depositFx.Parent = remotes
 
 LoopState.Init(VaultSystem.Init(casino))
 MachineSystem.Init(casino)
@@ -149,10 +152,17 @@ Players.PlayerRemoving:Connect(function(player)
 	lastBuy[player] = nil
 end)
 
-grabRemote.OnServerEvent:Connect(function(player: Player, slotId: unknown)
-	local taken, kinds = VaultSystem.Grab(player, slotId)
+grabRemote.OnServerEvent:Connect(function(player: Player, slotId: unknown, extra: unknown, requestId: unknown)
+	local taken, kinds = VaultSystem.Grab(player, slotId, extra)
+	-- The client's request id goes back with the answer, so the grabber settles that grab's prediction at once
+	-- (user 2026-11-12: no "+N" jump). It is only echoed, never trusted.
+	local rid = if typeof(requestId) == "number" and requestId == requestId and requestId % 1 == 0 and math.abs(requestId) < 2 ^ 31
+		then requestId
+		else nil
 	if taken and #taken > 0 then
-		grabFx:FireAllClients(player, taken, kinds)
+		grabFx:FireAllClients(player, taken, kinds, rid)
+	elseif rid then
+		grabFx:FireClient(player, player, {}, {}, rid) -- refused: an empty answer undoes the predicted pickup now
 	end
 end)
 
@@ -162,7 +172,50 @@ LoopState.OnCompleted(function()
 	end
 end)
 
+-- Auto-deposit (user 2026-11-12): standing on a feed pad (a part with attribute FeedMachine = machine name, e.g. the
+-- Money Burn dais) moves the bag into that machine. The server checks the character's position itself.
+local feedPads: { BasePart } = {}
+for _, d in casino:GetDescendants() do
+	if d:IsA("BasePart") and typeof(d:GetAttribute("FeedMachine")) == "string" then
+		table.insert(feedPads, d)
+	end
+end
+local machinesFolder = casino:WaitForChild("BurnMachines")
+local function padUnder(position: Vector3): BasePart?
+	for _, pad in feedPads do
+		local rel = pad.CFrame:PointToObjectSpace(position)
+		if math.abs(rel.X) <= pad.Size.X / 2 + 0.5 and math.abs(rel.Z) <= pad.Size.Z / 2 + 0.5 and rel.Y >= 0 and rel.Y <= 9 then
+			return pad
+		end
+	end
+	return nil
+end
+local feedTimer = 0
+local function autoDeposit(dt: number)
+	feedTimer += dt -- checked every frame: the deposit must feel instant (user 2026-11-12)
+	for _, player in Players:GetPlayers() do
+		local data = LoopState.GetPlayer(player)
+		local character = player.Character
+		local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
+		if data and data.Bag > 0 and root and root:IsA("BasePart") then
+			local pad = padUnder(root.Position)
+			local model = if pad then machinesFolder:FindFirstChild(pad:GetAttribute("FeedMachine")) else nil
+			if model and model:IsA("Model") then
+				local moved, items = MachineSystem.DepositInto(player, model, true)
+				if moved > 0 and items then
+					-- one entry per item for the animation, shuffled so gold and diamonds show up between bundles
+					local kinds = {}
+					for kind, n in items do for _ = 1, n do table.insert(kinds, kind) end end
+					for i = #kinds, 2, -1 do local j = math.random(1, i); kinds[i], kinds[j] = kinds[j], kinds[i] end
+					depositFx:FireAllClients(player, model, kinds)
+				end
+			end
+		end
+	end
+end
+
 RunService.Heartbeat:Connect(function(dt)
 	MachineSystem.Step(dt)
 	LoopState.Flush(dt)
+	autoDeposit(dt)
 end)

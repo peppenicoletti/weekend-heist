@@ -22,6 +22,8 @@ export type Rig = {
 	LastSize: { [MeshPart]: Vector3 },
 	Hidden: { [MeshPart]: boolean },
 	CFrames: { CFrame },
+	Needed: { [number]: boolean }, -- its parts' nodes and their ancestors
+	Order: { number }, -- the Needed nodes, parents first
 }
 
 -- Roblox's GLB upload turns every mesh 180 degrees around Y (verified on asymmetric meshes), so undo it per part.
@@ -144,6 +146,20 @@ function GltfNodeAnim.new(data: Instance)
 		end
 	end
 
+	-- nodes that move in some clip, and everything under them (static parts never need to be re-placed)
+	local animated: { [number]: boolean } = {}
+	for _, clip in clips do
+		for ni in clip.Tracks do
+			animated[ni] = true
+		end
+	end
+	for _, i in order do
+		local par = nodes[i].P
+		if par ~= 0 and animated[par] then
+			animated[i] = true
+		end
+	end
+
 	local meshC: { Vector3 } = {}
 	local meshZ: { Vector3 } = {}
 	for i, me in meshes do
@@ -180,9 +196,35 @@ function GltfNodeAnim.new(data: Instance)
 	end
 
 	-- Writes the clip's pose at time t (seconds, clamped to the clip) into p. Unanimated values stay at rest.
-	function self.Sample(p: Pose, clipName: string, t: number)
+	-- With rig: only the nodes that rig needs are written (cheap for a rig with a few parts of a big asset); use that
+	-- pose only with that rig.
+	function self.Sample(p: Pose, clipName: string, t: number, rig: Rig?)
 		local clip = clips[clipName]
 		assert(clip, "unknown clip " .. clipName)
+		if rig then
+			local T, R, S = p.T, p.R, p.S
+			local tracks = clip.Tracks
+			for _, i in rig.Order do
+				local n = nodes[i]
+				local b3, b4 = (i - 1) * 3, (i - 1) * 4
+				T[b3 + 1], T[b3 + 2], T[b3 + 3] = n.T[1], n.T[2], n.T[3]
+				R[b4 + 1], R[b4 + 2], R[b4 + 3], R[b4 + 4] = n.R[1], n.R[2], n.R[3], n.R[4]
+				S[b3 + 1], S[b3 + 2], S[b3 + 3] = n.S[1], n.S[2], n.S[3]
+				local tr = tracks[i]
+				if tr then
+					if tr.T then
+						sample(tr.T, t, T, b3, 3)
+					end
+					if tr.R then
+						sample(tr.R, t, R, b4, 4)
+					end
+					if tr.S then
+						sample(tr.S, t, S, b3, 3)
+					end
+				end
+			end
+			return
+		end
 		self.ResetPose(p)
 		for i, tr in clip.Tracks do
 			local b3, b4 = (i - 1) * 3, (i - 1) * 4
@@ -211,7 +253,8 @@ function GltfNodeAnim.new(data: Instance)
 		end
 	end
 
-	function self.BuildRig(model: Model): Rig?
+	-- animatedOnly: the rig keeps only parts that can move (cheaper per frame; place the static ones once with a full rig)
+	function self.BuildRig(model: Model, animatedOnly: boolean?): Rig?
 		local primary = model.PrimaryPart
 		local origin = primary and primary:FindFirstChild("AnimOrigin")
 		local scale = model:GetAttribute("AnimScale")
@@ -228,16 +271,31 @@ function GltfNodeAnim.new(data: Instance)
 			LastSize = {},
 			Hidden = {},
 			CFrames = {},
+			Needed = {},
+			Order = {},
 		}
 		for _, d in model:GetDescendants() do
 			local node = d:GetAttribute("Node")
-			if d:IsA("MeshPart") and typeof(node) == "number" and nodes[node] and nodes[node].M then
+			if d:IsA("MeshPart") and typeof(node) == "number" and nodes[node] and nodes[node].M and (not animatedOnly or animated[node]) then
 				table.insert(rig.PartList, d)
 				table.insert(rig.PartNodes, node)
 				local bt = d:GetAttribute("BaseTransparency")
 				rig.BaseTransparency[d] = if typeof(bt) == "number" then bt else d.Transparency
 				rig.LastSize[d] = d.Size
 				rig.Hidden[d] = false
+			end
+		end
+		-- Apply (and a Sample given this rig) only walk the nodes these parts hang from
+		for _, node in rig.PartNodes do
+			local i = node
+			while i ~= 0 and not rig.Needed[i] do
+				rig.Needed[i] = true
+				i = nodes[i].P
+			end
+		end
+		for _, i in order do
+			if rig.Needed[i] then
+				table.insert(rig.Order, i)
 			end
 		end
 		return rig
@@ -252,7 +310,7 @@ function GltfNodeAnim.new(data: Instance)
 		local T, R, S = p.T, p.R, p.S
 		local k = rig.Scale
 		local originCF = rig.Origin.WorldCFrame
-		for _, i in order do
+		for _, i in rig.Order do
 			local par = nodes[i].P
 			local b3, b4 = (i - 1) * 3, (i - 1) * 4
 			local lp = Vector3.new(T[b3 + 1], T[b3 + 2], T[b3 + 3])

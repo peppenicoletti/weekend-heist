@@ -52,7 +52,7 @@ end
 -- HUD regions scale with the screen height (the camera size is near zero for a moment at start, so refit on change)
 local function fit()
 	local k = math.clamp(workspace.CurrentCamera.ViewportSize.Y / 1080, 0.6, 1)
-	for _, name in { "Top", "Stats", "Currency", "Notice", "Completed" } do
+	for _, name in { "Top", "Stats", "Currency", "ToolSlot", "Notice", "Completed" } do
 		local region = hud:FindFirstChild(name)
 		local scale = region and region:FindFirstChild("Fit")
 		if scale and scale:IsA("UIScale") then
@@ -95,9 +95,82 @@ end
 -- bottom left: bag space; left centre: tokens and gems (Gems has no source yet, user 2026-11-12)
 local statsStage = hud:WaitForChild("Stats"):WaitForChild("Stage")
 local currencyStage = hud:WaitForChild("Currency"):WaitForChild("Stage")
+-- Bag counter (bag spots used / capacity; the bag holds items: bundle 1, gold 3, diamond 10; no $).
+-- During a grab session MountainGrab sets Stats.Stage attribute HoldBag: the number waits while the "+N" grows, then
+-- counts up smoothly once the "+N" has merged into it (user 2026-11-12). Decreases (deposits) show at once.
+local bagShown = attr(player, "BagSpace")
+local bagCount = Instance.new("NumberValue")
+local bagCountTween: Tween? = nil
+local function drawBag(n: number)
+	setText(statsStage:FindFirstChild("Bag"), string.format("%s/%s", formatNumber(n), formatNumber(attr(player, "BagCapacity"))))
+end
+bagCount.Changed:Connect(function(v)
+	drawBag(math.floor(v + 0.5))
+end)
+local function refreshBag()
+	local target = attr(player, "BagSpace")
+	local held = statsStage:GetAttribute("HoldBag") == true
+	if target < bagShown or (not held and target ~= bagShown) then
+		if bagCountTween then
+			bagCountTween:Cancel()
+		end
+		if target > bagShown then
+			bagCount.Value = bagShown
+			local tween = TweenService:Create(bagCount, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Value = target })
+			bagCountTween = tween
+			tween:Play()
+			local pop = statsStage:FindFirstChild("Pop")
+			if pop and pop:IsA("UIScale") then
+				pop.Scale = 1.1
+				TweenService:Create(pop, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+			end
+		else
+			bagCount.Value = target
+			drawBag(target)
+		end
+		bagShown = target
+	elseif not (bagCountTween and bagCountTween.PlaybackState == Enum.PlaybackState.Playing) then
+		drawBag(bagShown) -- (a running count-up draws itself and ends on bagShown)
+	end
+end
+statsStage:GetAttributeChangedSignal("HoldBag"):Connect(refreshBag)
+
+-- Token counter counts up smoothly with a pop on every payout (user 2026-11-12); spending shows at once.
+local tokensShown = attr(player, "Tokens")
+local tokenCount = Instance.new("NumberValue")
+tokenCount.Value = tokensShown
+local tokenTween: Tween? = nil
+tokenCount.Changed:Connect(function(v)
+	setText(currencyStage:FindFirstChild("Tokens"), formatNumber(math.floor(v + 0.5)))
+end)
+local function refreshTokens()
+	local target = attr(player, "Tokens")
+	if target == tokensShown then
+		setText(currencyStage:FindFirstChild("Tokens"), formatNumber(target))
+		return
+	end
+	if tokenTween then
+		tokenTween:Cancel()
+	end
+	if target > tokensShown then
+		tokenCount.Value = tokensShown
+		local tween = TweenService:Create(tokenCount, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Value = target })
+		tokenTween = tween
+		tween:Play()
+		local pop = currencyStage:FindFirstChild("Pop")
+		if pop and pop:IsA("UIScale") then
+			pop.Scale = 1.08
+			TweenService:Create(pop, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+		end
+	else
+		tokenCount.Value = target
+	end
+	tokensShown = target
+end
+
 local function refreshStats()
-	setText(statsStage:FindFirstChild("Bag"), string.format("%s/%s", formatNumber(attr(player, "BagSpace")), formatNumber(attr(player, "BagCapacity")))) -- bag spots used / capacity: the bag holds items (bundle 1, gold 3, diamond 10), no $ (user 2026-11-12)
-	setText(currencyStage:FindFirstChild("Tokens"), formatNumber(attr(player, "Tokens")))
+	refreshBag()
+	refreshTokens()
 	setText(currencyStage:FindFirstChild("Gems"), formatNumber(attr(player, "Gems")))
 end
 
@@ -165,9 +238,17 @@ for _, row in toolSection:GetChildren() do
 	end
 end
 table.sort(toolRows, function(a, b) return a.Y < b.Y end)
+local uiIcons = ReplicatedStorage:WaitForChild("UiIcons")
 local function refreshTool()
 	local tool = player:GetAttribute("Tool")
 	tool = if typeof(tool) == "string" then tool else Upgrades.DefaultTool
+	-- bottom-centre tool slot shows the equipped tool's icon
+	local info = Upgrades.Tools[tool]
+	local slotIcon = hud:FindFirstChild("ToolSlot") and hud.ToolSlot:FindFirstChild("Stage") and hud.ToolSlot.Stage:FindFirstChild("Icon")
+	local iconId = if info then uiIcons:GetAttribute(info.Icon) else nil
+	if slotIcon and slotIcon:IsA("ImageLabel") and typeof(iconId) == "string" then
+		slotIcon.Image = iconId
+	end
 	local y = if #toolRows > 0 then toolRows[1].Y else 0
 	for _, r in toolRows do
 		local on = r.Row:GetAttribute("Tool") == tool

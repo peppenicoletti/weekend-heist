@@ -62,7 +62,7 @@ local LoopConfig = {
 		-- multiply the grab rate by 5 (0.8 -> 4 bundles/s), so the jump is felt, but it stays an early-game tool.
 		Tools = {
 			Hand = {
-				Name = "HAND", Icon = "hand",
+				Name = "HAND", Icon = "handTool", -- Icon: UiIcons key shown in the HUD tool slot
 				Upgrades = {
 					{ Id = "HandGrabAmount", Name = "BIGGER GRAB", Desc = "Bundles taken per grab", Icon = "vault", Stat = "GrabBundles", Format = "%d",
 						Levels = { { Value = 1, Cost = 0 }, { Value = 2, Cost = 50 } } },
@@ -85,7 +85,7 @@ local LoopConfig = {
 	InteractRange = 14,
 
 	-- Burn machines.
-	BurnRate = 50, -- money burned per second, per machine
+	BurnRate = 8, -- [Placeholder] money burned per second, per machine (user 2026-11-12: was 50, too fast for the start; matches the ~8 items/s conveyor feed). Hot Machines multiplies it (up to x3)
 	MachineCapacity = 2_000, -- max money queued in one machine
 	MoneyPerToken = 1, -- [Placeholder] balance v2 2026-11-12: $1 burned = 1 token; tokens per finished batch = batch / MoneyPerToken (to every player)
 
@@ -101,5 +101,17 @@ local LoopConfig = {
 	-- How often (seconds) shared state is pushed to attributes.
 	PublishInterval = 0.1,
 }
+
+-- Collection tools 2-9 (Agent B, 2026-11-13): their upgrade ladders are defined with the tools in Shared.Tools.ToolConfig
+-- and merged here, so LoopState, UpgradeSystem and the Upgrade window's Tool tab treat them like the Hand's.
+do
+	local tools = script.Parent:WaitForChild("Tools", 10)
+	local cfg = tools and tools:WaitForChild("ToolConfig", 10)
+	if cfg and cfg:IsA("ModuleScript") then
+		for id, entry in (require(cfg) :: any).LoopUpgrades() do
+			LoopConfig.Upgrades.Tools[id] = entry
+		end
+	end
+end
 
 return LoopConfig
