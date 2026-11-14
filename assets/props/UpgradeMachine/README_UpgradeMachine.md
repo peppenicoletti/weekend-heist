@@ -64,7 +64,8 @@ uv run --no-project --python 3.12 --with pillow python runs.py review front col 
 
 ## Runtime notes
 - **Always in the background:** the client animates every frame, whether or not the machine is in view. Before this fix, culling made the lever and lights jump when the player turned towards the machine (user, 2026-11-14).
-- **Closing a window no longer jolts the view:** `ReplicatedStorage.FolkStudUI` `M.show` holds the camera's rotation for 0.15 s after a window closes. In first person, the mouse lock that comes back when the window's Modal button goes made the pitch jump 16.2 degrees on the next frame (measured).
+- **Closing a window no longer jolts the view:** `ReplicatedStorage.FolkStudUI` `M.show` holds the camera for 0.15 s after a window closes. In first person, the mouse lock that comes back when the window's Modal button goes sends one 42 px mouse delta; the pitch jumped 16.2 degrees on the next frame (measured).
+  - The hold keeps the rotation and rebuilds the position from the camera's focus and distance. Holding only the rotation left a one-frame dip of 0.14 studs: the camera scripts place the camera from the jumped angle. The user saw it as a small hop.
 - **Screen-frame glow:** a Neon copy of `Screen_Bezel`, made on each client and 2% bigger, faded in and out. The frame never switches material.
 - **Comparison sheets:** `compose_comparisons.py` builds them from Studio captures in `review/compare_src/`.
 

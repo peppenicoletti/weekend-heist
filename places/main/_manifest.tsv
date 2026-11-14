@@ -1,6 +1,6 @@
 class	instance	file	bytes
 LocalScript	ReplicatedFirst.WHLoading	ReplicatedFirst/WHLoading.client.luau	16633
-ModuleScript	ReplicatedStorage.FolkStudUI	ReplicatedStorage/FolkStudUI.luau	30455
+ModuleScript	ReplicatedStorage.FolkStudUI	ReplicatedStorage/FolkStudUI.luau	30757
 ModuleScript	ReplicatedStorage.Shared.BagModels	ReplicatedStorage/Shared/BagModels.luau	13713
 ModuleScript	ReplicatedStorage.Shared.BurnMachineAnim	ReplicatedStorage/Shared/BurnMachineAnim.luau	411
 ModuleScript	ReplicatedStorage.Shared.BurnMachineAnim.Data.Base	ReplicatedStorage/Shared/BurnMachineAnim/Data/Base.luau	25595

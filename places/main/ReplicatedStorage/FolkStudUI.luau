@@ -397,8 +397,10 @@ local function blurEffect()
 	return b
 end
 -- Closing a window hides its Modal button, so first person locks the mouse again, and the engine turns that into one
--- jump of the view (measured 2026-11-14: the pitch went up 16.2 degrees on the frame after every close). The view is
--- held where it was for a few frames, after the camera scripts (Camera + 1), only while the normal camera is in use.
+-- jump of the view (measured 2026-11-14: a 42 px mouse delta on the frame after every close, the pitch up 16.2 degrees).
+-- The view is held where it was for a few frames, after the camera scripts (Camera + 1), only while the normal camera is
+-- in use. The position is rebuilt too (same focus, same distance): the camera scripts place the camera from the jumped
+-- angle, and keeping their position made the view dip 0.14 studs for one frame (a small hop).
 local HOLD_STEP, HOLD_SECS = "FolkStudViewHold", 0.15
 local function holdView(rot)
 	local cam = workspace.CurrentCamera
@@ -411,7 +413,8 @@ local function holdView(rot)
 			RunService:UnbindFromRenderStep(HOLD_STEP)
 			return
 		end
-		c.CFrame = CFrame.new(c.CFrame.Position) * rot
+		local focus = c.Focus.Position
+		c.CFrame = CFrame.new(focus) * rot * CFrame.new(0, 0, (c.CFrame.Position - focus).Magnitude)
 	end)
 end
 function M.show(gui, on)
