@@ -1,0 +1,783 @@
+{
+ "model": "BurnMachineUpgrade",
+ "units": "1 Blender unit = 1 stud",
+ "total_tris": 7716,
+ "size_studs_blender_xyz": [
+  7.54,
+  5.801,
+  10.5
+ ],
+ "size_studs_roblox_xyz": [
+  7.54,
+  10.5,
+  5.801
+ ],
+ "front": "Blender -Y (Roblox: check after import; the current machine faces -Z)",
+ "parts": [
+  {
+   "name": "Bulb_Beam_1",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    -1.6643,
+    -2.2028,
+    6.743
+   ],
+   "pivot_roblox": [
+    -1.6643,
+    6.743,
+    2.2028
+   ],
+   "size": [
+    0.3182,
+    0.0979,
+    0.3182
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Beam_2",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    -0.8322,
+    -2.2028,
+    6.743
+   ],
+   "pivot_roblox": [
+    -0.8322,
+    6.743,
+    2.2028
+   ],
+   "size": [
+    0.3182,
+    0.0979,
+    0.3182
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Beam_3",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    0.0,
+    -2.2028,
+    6.743
+   ],
+   "pivot_roblox": [
+    0.0,
+    6.743,
+    2.2028
+   ],
+   "size": [
+    0.3182,
+    0.0979,
+    0.3182
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Beam_4",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    0.8322,
+    -2.2028,
+    6.743
+   ],
+   "pivot_roblox": [
+    0.8322,
+    6.743,
+    2.2028
+   ],
+   "size": [
+    0.3182,
+    0.0979,
+    0.3182
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Beam_5",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    1.6643,
+    -2.2028,
+    6.743
+   ],
+   "pivot_roblox": [
+    1.6643,
+    6.743,
+    2.2028
+   ],
+   "size": [
+    0.3182,
+    0.0979,
+    0.3182
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Beam_L",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    -2.5332,
+    -2.1906,
+    6.743
+   ],
+   "pivot_roblox": [
+    -2.5332,
+    6.743,
+    2.1906
+   ],
+   "size": [
+    0.2203,
+    0.0734,
+    0.2203
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Beam_R",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    2.5332,
+    -2.1906,
+    6.743
+   ],
+   "pivot_roblox": [
+    2.5332,
+    6.743,
+    2.1906
+   ],
+   "size": [
+    0.2203,
+    0.0734,
+    0.2203
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Ledge_1",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    -1.1259,
+    -2.9983,
+    3.5
+   ],
+   "pivot_roblox": [
+    -1.1259,
+    3.5,
+    2.9983
+   ],
+   "size": [
+    0.1958,
+    0.0734,
+    0.1958
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Ledge_2",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    0.0,
+    -2.9983,
+    3.5
+   ],
+   "pivot_roblox": [
+    0.0,
+    3.5,
+    2.9983
+   ],
+   "size": [
+    0.1958,
+    0.0734,
+    0.1958
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Ledge_3",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    1.1259,
+    -2.9983,
+    3.5
+   ],
+   "pivot_roblox": [
+    1.1259,
+    3.5,
+    2.9983
+   ],
+   "size": [
+    0.1958,
+    0.0734,
+    0.1958
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Pillar_L1",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    -2.472,
+    -1.5664,
+    7.2448
+   ],
+   "pivot_roblox": [
+    -2.472,
+    7.2448,
+    1.5664
+   ],
+   "size": [
+    0.2937,
+    0.0979,
+    0.2937
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Pillar_L2",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    -2.472,
+    -1.5542,
+    7.8322
+   ],
+   "pivot_roblox": [
+    -2.472,
+    7.8322,
+    1.5542
+   ],
+   "size": [
+    0.1958,
+    0.0734,
+    0.1958
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Pillar_R1",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    2.472,
+    -1.5664,
+    7.2448
+   ],
+   "pivot_roblox": [
+    2.472,
+    7.2448,
+    1.5664
+   ],
+   "size": [
+    0.2937,
+    0.0979,
+    0.2937
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Bulb_Pillar_R2",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    2.472,
+    -1.5542,
+    7.8322
+   ],
+   "pivot_roblox": [
+    2.472,
+    7.8322,
+    1.5542
+   ],
+   "size": [
+    0.1958,
+    0.0734,
+    0.1958
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Emblem_Flame",
+   "kind": "glow",
+   "tris": 384,
+   "pivot_blender": [
+    0.0,
+    -0.6241,
+    9.8392
+   ],
+   "pivot_roblox": [
+    0.0,
+    9.8392,
+    0.6241
+   ],
+   "size": [
+    0.8811,
+    0.0857,
+    1.2727
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Furnace_Bar_1",
+   "kind": "glow",
+   "tris": 36,
+   "pivot_blender": [
+    -1.028,
+    -1.8724,
+    1.5175
+   ],
+   "pivot_roblox": [
+    -1.028,
+    1.5175,
+    1.8724
+   ],
+   "size": [
+    0.1713,
+    0.1713,
+    0.6853
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Furnace_Bar_2",
+   "kind": "glow",
+   "tris": 36,
+   "pivot_blender": [
+    -0.6853,
+    -1.8724,
+    1.5175
+   ],
+   "pivot_roblox": [
+    -0.6853,
+    1.5175,
+    1.8724
+   ],
+   "size": [
+    0.1713,
+    0.1713,
+    0.8811
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Furnace_Bar_3",
+   "kind": "glow",
+   "tris": 36,
+   "pivot_blender": [
+    -0.3427,
+    -1.8724,
+    1.5175
+   ],
+   "pivot_roblox": [
+    -0.3427,
+    1.5175,
+    1.8724
+   ],
+   "size": [
+    0.1713,
+    0.1713,
+    1.028
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Furnace_Bar_4",
+   "kind": "glow",
+   "tris": 36,
+   "pivot_blender": [
+    0.0,
+    -1.8724,
+    1.5175
+   ],
+   "pivot_roblox": [
+    0.0,
+    1.5175,
+    1.8724
+   ],
+   "size": [
+    0.1713,
+    0.1713,
+    1.1259
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Furnace_Bar_5",
+   "kind": "glow",
+   "tris": 36,
+   "pivot_blender": [
+    0.3427,
+    -1.8724,
+    1.5175
+   ],
+   "pivot_roblox": [
+    0.3427,
+    1.5175,
+    1.8724
+   ],
+   "size": [
+    0.1713,
+    0.1713,
+    1.028
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Furnace_Bar_6",
+   "kind": "glow",
+   "tris": 36,
+   "pivot_blender": [
+    0.6853,
+    -1.8724,
+    1.5175
+   ],
+   "pivot_roblox": [
+    0.6853,
+    1.5175,
+    1.8724
+   ],
+   "size": [
+    0.1713,
+    0.1713,
+    0.8811
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Furnace_Bar_7",
+   "kind": "glow",
+   "tris": 36,
+   "pivot_blender": [
+    1.028,
+    -1.8724,
+    1.5175
+   ],
+   "pivot_roblox": [
+    1.028,
+    1.5175,
+    1.8724
+   ],
+   "size": [
+    0.1713,
+    0.1713,
+    0.6853
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Furnace_Glow",
+   "kind": "glow",
+   "tris": 12,
+   "pivot_blender": [
+    0.0,
+    -1.3706,
+    2.1049
+   ],
+   "pivot_roblox": [
+    0.0,
+    2.1049,
+    1.3706
+   ],
+   "size": [
+    2.4965,
+    0.0367,
+    1.1259
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Marquee_Letters",
+   "kind": "glow",
+   "tris": 288,
+   "pivot_blender": [
+    0.0,
+    -1.7378,
+    7.7098
+   ],
+   "pivot_roblox": [
+    0.0,
+    7.7098,
+    1.7378
+   ],
+   "size": [
+    3.3776,
+    0.0979,
+    0.7343
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "SideFlame_L",
+   "kind": "glow",
+   "tris": 384,
+   "pivot_blender": [
+    -2.8392,
+    0.465,
+    5.0664
+   ],
+   "pivot_roblox": [
+    -2.8392,
+    5.0664,
+    -0.465
+   ],
+   "size": [
+    0.0734,
+    1.1895,
+    1.7182
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "SideFlame_R",
+   "kind": "glow",
+   "tris": 384,
+   "pivot_blender": [
+    2.8392,
+    0.465,
+    5.0664
+   ],
+   "pivot_roblox": [
+    2.8392,
+    5.0664,
+    -0.465
+   ],
+   "size": [
+    0.0734,
+    1.1895,
+    1.7182
+   ],
+   "studio": "Material Neon, Color white, CanCollide off"
+  },
+  {
+   "name": "Button_C",
+   "kind": "moving",
+   "tris": 12,
+   "pivot_blender": [
+    0.0,
+    -2.6189,
+    3.7692
+   ],
+   "pivot_roblox": [
+    0.0,
+    3.7692,
+    2.6189
+   ],
+   "size": [
+    0.6853,
+    0.4406,
+    0.1713
+   ],
+   "studio": "Color white, CanCollide off (decoration)"
+  },
+  {
+   "name": "Button_L",
+   "kind": "moving",
+   "tris": 12,
+   "pivot_blender": [
+    -1.0769,
+    -2.6189,
+    3.7692
+   ],
+   "pivot_roblox": [
+    -1.0769,
+    3.7692,
+    2.6189
+   ],
+   "size": [
+    0.6853,
+    0.4406,
+    0.1713
+   ],
+   "studio": "Color white, CanCollide off (decoration)"
+  },
+  {
+   "name": "Button_R",
+   "kind": "moving",
+   "tris": 12,
+   "pivot_blender": [
+    1.0769,
+    -2.6189,
+    3.7692
+   ],
+   "pivot_roblox": [
+    1.0769,
+    3.7692,
+    2.6189
+   ],
+   "size": [
+    0.6853,
+    0.4406,
+    0.1713
+   ],
+   "studio": "Color white, CanCollide off (decoration)"
+  },
+  {
+   "name": "Lever",
+   "kind": "moving",
+   "tris": 24,
+   "pivot_blender": [
+    3.0105,
+    -1.1503,
+    4.5035
+   ],
+   "pivot_roblox": [
+    3.0105,
+    4.5035,
+    1.1503
+   ],
+   "size": [
+    1.0752,
+    0.9289,
+    2.6463
+   ],
+   "studio": "Color white, CanCollide off (decoration)"
+  },
+  {
+   "name": "Reel_1",
+   "kind": "moving",
+   "tris": 1084,
+   "pivot_blender": [
+    -1.1748,
+    -0.9556,
+    5.1399
+   ],
+   "pivot_roblox": [
+    -1.1748,
+    5.1399,
+    0.9556
+   ],
+   "size": [
+    1.0769,
+    1.9558,
+    1.9558
+   ],
+   "studio": "Color white, CanCollide off (decoration)"
+  },
+  {
+   "name": "Reel_2",
+   "kind": "moving",
+   "tris": 1084,
+   "pivot_blender": [
+    0.0,
+    -0.9556,
+    5.1399
+   ],
+   "pivot_roblox": [
+    0.0,
+    5.1399,
+    0.9556
+   ],
+   "size": [
+    1.0769,
+    1.9558,
+    1.9558
+   ],
+   "studio": "Color white, CanCollide off (decoration)"
+  },
+  {
+   "name": "Reel_3",
+   "kind": "moving",
+   "tris": 1084,
+   "pivot_blender": [
+    1.1748,
+    -0.9556,
+    5.1399
+   ],
+   "pivot_roblox": [
+    1.1748,
+    5.1399,
+    0.9556
+   ],
+   "size": [
+    1.0769,
+    1.9558,
+    1.9558
+   ],
+   "studio": "Color white, CanCollide off (decoration)"
+  },
+  {
+   "name": "Cabinet_Base",
+   "kind": "static",
+   "tris": 120,
+   "pivot_blender": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "pivot_roblox": [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   "size": [
+    7.2448,
+    5.5315,
+    1.3951
+   ],
+   "studio": "Color white; collision: Box/Hull on Cabinet_Base + Cabinet_Body only"
+  },
+  {
+   "name": "Cabinet_Body",
+   "kind": "static",
+   "tris": 2412,
+   "pivot_blender": [
+    0.0,
+    0.0,
+    1.1748
+   ],
+   "pivot_roblox": [
+    0.0,
+    1.1748,
+    -0.0
+   ],
+   "size": [
+    6.7063,
+    5.3357,
+    9.3497
+   ],
+   "studio": "Color white; collision: Box/Hull on Cabinet_Base + Cabinet_Body only"
+  }
+ ],
+ "gate": {
+  "Cabinet_Base": {
+   "passed": true,
+   "fails": [],
+   "tris": 120,
+   "cross_shell_overlaps": 76,
+   "cap_overlaps": 0
+  },
+  "Cabinet_Body": {
+   "passed": true,
+   "fails": [],
+   "tris": 2412,
+   "cross_shell_overlaps": 1434,
+   "cap_overlaps": 0
+  },
+  "Lever": {
+   "passed": true,
+   "fails": [],
+   "tris": 24,
+   "cross_shell_overlaps": 4,
+   "cap_overlaps": 0
+  },
+  "Reel_1": {
+   "passed": true,
+   "fails": [],
+   "tris": 1084,
+   "cross_shell_overlaps": 526,
+   "cap_overlaps": 0
+  }
+ }
+}

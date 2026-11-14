@@ -396,6 +396,24 @@ local function blurEffect()
 	if not b then b = Instance.new("BlurEffect"); b.Name = "FolkStudBlur"; b.Size = 0; b.Parent = Lighting end
 	return b
 end
+-- Closing a window hides its Modal button, so first person locks the mouse again, and the engine turns that into one
+-- jump of the view (measured 2026-11-14: the pitch went up 16.2 degrees on the frame after every close). The view is
+-- held where it was for a few frames, after the camera scripts (Camera + 1), only while the normal camera is in use.
+local HOLD_STEP, HOLD_SECS = "FolkStudViewHold", 0.15
+local function holdView(rot)
+	local cam = workspace.CurrentCamera
+	if not cam or cam.CameraType ~= Enum.CameraType.Custom then return end
+	local stop = os.clock() + HOLD_SECS
+	RunService:UnbindFromRenderStep(HOLD_STEP)
+	RunService:BindToRenderStep(HOLD_STEP, Enum.RenderPriority.Camera.Value + 1, function()
+		local c = workspace.CurrentCamera
+		if os.clock() > stop or not c or c.CameraType ~= Enum.CameraType.Custom then
+			RunService:UnbindFromRenderStep(HOLD_STEP)
+			return
+		end
+		c.CFrame = CFrame.new(c.CFrame.Position) * rot
+	end)
+end
 function M.show(gui, on)
 	local turn = (gui:GetAttribute("ShowTurn") or 0) + 1
 	gui:SetAttribute("ShowTurn", turn)
@@ -404,9 +422,16 @@ function M.show(gui, on)
 		gui.Enabled = true
 		M.pop(gui)
 	else
+		-- the view while the window is open (the Modal keeps it still), kept through the mouse lock below
+		local rot = workspace.CurrentCamera.CFrame.Rotation
 		local tw = TS:Create(gui.Root.Stage.Pop, TweenInfo.new(0.13, Enum.EasingStyle.Back, Enum.EasingDirection.In), { Scale = 0.8 })
 		-- reopening during the close wins
-		tw.Completed:Once(function() if gui:GetAttribute("ShowTurn") == turn then gui.Enabled = false end end)
+		tw.Completed:Once(function()
+			if gui:GetAttribute("ShowTurn") == turn then
+				gui.Enabled = false
+				holdView(rot)
+			end
+		end)
 		tw:Play()
 	end
 end

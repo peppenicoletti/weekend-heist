@@ -80,12 +80,8 @@ local function refreshGoal()
 		TweenService:Create(barFill, TweenInfo.new(0.2, Enum.EasingStyle.Quad), { Size = UDim2.new(0, width, 1, 0) }):Play()
 	end
 	setText(bar:FindFirstChild("Value"), string.format("%s / %s", formatNumber(burned), formatNumber(total)))
-	setText(top:FindFirstChild("Detail"), string.format(
-		"IN VAULT %s     CARRIED %s     IN MACHINES %s",
-		formatNumber(attr(state, "VaultItems")),
-		formatNumber(attr(state, "CarriedItems")),
-		formatNumber(attr(state, "ItemsInMachines"))
-	))
+	-- (the line under the bar, IN VAULT / CARRIED / IN MACHINES, was removed at the user's request on 2026-11-14: the bar
+	-- shows what is left, the bag counter what is carried, and the count above each machine what it still has to burn)
 	local isDone = state:GetAttribute("Completed") == true
 	if isDone and not completed.Visible then
 		completed.Visible = true
@@ -243,6 +239,17 @@ end
 -- upgrade window --------------------------------------------------------------------------------
 -- every row: current level, "now -> next" value, the next level's token cost, or MAX
 local Upgrades = LoopConfig.Upgrades
+-- bags (user 2026-11-14): definitions by id and the equipped one. Bags are bought and equipped at the BAG zone rack
+-- (BagService, StarterPlayerScripts.BagRack); the Bag tab only levels up the equipped bag
+local bagDefs: { [string]: any } = {}
+for _, def in LoopConfig.Bags do
+	bagDefs[def.Id] = def
+end
+local bagLevelRow = upgradeGui:WaitForChild("Root"):WaitForChild("Stage"):WaitForChild("SecBag"):WaitForChild("RowBag") :: Frame
+local function equippedBag(): string
+	local id = player:GetAttribute("BagId")
+	return if typeof(id) == "string" and bagDefs[id] then id else LoopConfig.DefaultBag
+end
 local function fmt(def, value: number): string
 	return string.format(def.Format or "%s", value)
 end
@@ -267,15 +274,19 @@ local function refreshUpgrade()
 			setRow(def)
 		end
 	end
-	local levels = LoopConfig.BagLevels
+	-- Bag tab (user 2026-11-14): one row, the equipped bag's level (bags are bought and equipped at the BAG zone rack)
+	local eqId = equippedBag()
+	local eqDef = bagDefs[eqId]
 	local level = shownLevel("BagLevel")
-	local cur, nxt = levels[level], levels[level + 1]
+	local cur, nxt = eqDef.Capacity[level], eqDef.Capacity[level + 1]
 	if cur then
 		M.setUpgradeRow(upgradeGui, "Bag", {
-			level = level, max = #levels, maxed = nxt == nil, cost = nxt and nxt.Cost or 0,
-			valueText = if nxt then formatNumber(cur.Capacity) .. " > " .. formatNumber(nxt.Capacity) .. " items" else formatNumber(cur.Capacity) .. " items",
+			level = level, max = #eqDef.Capacity, maxed = nxt == nil, cost = if nxt then eqDef.LevelCost[level] else 0,
+			valueText = if nxt then formatNumber(cur) .. " > " .. formatNumber(nxt) .. " items" else formatNumber(cur) .. " items",
 		})
 	end
+	setText(bagLevelRow:FindFirstChild("Title"), eqDef.Name)
+	setText(bagLevelRow:FindFirstChild("Desc"), "More room in this bag - new bags at the BAG zone")
 end
 
 -- Tool tab: only the equipped tool's rows (no header), stacked in their built order
@@ -421,7 +432,13 @@ end
 predictBuy = function(id: string)
 	local levels, attrName, needTool = nil, nil, nil
 	if id == "Bag" then
-		levels, attrName = LoopConfig.BagLevels, "BagLevel"
+		-- the equipped bag's capacity levels
+		local def = bagDefs[equippedBag()]
+		levels = {}
+		for i = 1, #def.Capacity do
+			levels[i] = { Cost = if i == 1 then 0 else def.LevelCost[i - 1] }
+		end
+		attrName = "BagLevel"
 	else
 		for _, def in Upgrades.General do
 			if def.Id == id then
@@ -493,7 +510,7 @@ player.AttributeChanged:Connect(function(name)
 	else
 		onEconomyChanged(name)
 		queue(refreshStats)
-		if name == "BagLevel" or name:sub(1, 3) == "Up_" then
+		if name == "BagLevel" or name == "BagId" or name == "BagsOwned" or name:sub(1, 3) == "Up_" then
 			queue(refreshUpgrade)
 		elseif name == "Tool" then
 			queue(refreshTool)

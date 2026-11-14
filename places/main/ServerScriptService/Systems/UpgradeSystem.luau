@@ -1,6 +1,7 @@
 --!strict
--- Personal upgrades bought with personal tokens. Prototype: bag capacity only.
--- The kiosk prompt has attribute Action = "UpgradeBag".
+-- Personal upgrades bought with personal tokens: general, the equipped tool's, and "Bag" (levels up the equipped bag;
+-- bags themselves are bought and equipped at the BAG zone rack, BagService). The kiosk prompt has attribute
+-- Action = "UpgradeBag".
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -14,18 +15,19 @@ function UpgradeSystem.UpgradeBag(player: Player)
 	if not data then
 		return
 	end
-	local nextLevel = data.BagLevel + 1
-	local nextInfo = LoopConfig.BagLevels[nextLevel]
-	if not nextInfo then
-		LoopState.Notify(player, "Bag already at max level")
+	local def, level = LoopState.GetBag(player)
+	local capacity = def and def.Capacity[level + 1]
+	if not capacity then
+		LoopState.Notify(player, "This bag is already at max level")
 		return
 	end
-	if not LoopState.TrySpendTokens(player, nextInfo.Cost) then
-		LoopState.Notify(player, string.format("Need %d tokens", nextInfo.Cost))
+	local cost = def.LevelCost[level]
+	if not LoopState.TrySpendTokens(player, cost) then
+		LoopState.Notify(player, string.format("Need %d tokens", cost))
 		return
 	end
-	LoopState.SetBagLevel(player, nextLevel)
-	LoopState.Notify(player, string.format("Bag upgraded: holds %d items", nextInfo.Capacity))
+	LoopState.SetBagLevel(player, level + 1)
+	LoopState.Notify(player, string.format("%s upgraded: holds %d items", def.Name, capacity))
 end
 
 -- Any upgrade from LoopConfig.Upgrades (General, or the equipped tool's), or "Bag". Validated here:

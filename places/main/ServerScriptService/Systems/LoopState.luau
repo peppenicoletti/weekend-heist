@@ -4,7 +4,8 @@
 -- The same split is also published in items (TotalItems, VaultItems, CarriedItems, ItemsInMachines, BurnedItems; a
 -- bundle, a gold bar and a diamond count one each). The HUD shows those (user 2026-11-13: the vault in items, not $).
 -- Shared state is mirrored to attributes on ReplicatedStorage.LoopState (created at runtime);
--- player state is mirrored to player attributes BagMoney, BagLevel, BagCapacity, Tokens.
+-- player state is mirrored to player attributes BagMoney, BagLevel, BagCapacity, Tokens; bags (user 2026-11-14): BagId (the
+-- equipped bag), BagsOwned ("Id:level,..." in ladder order) and BagLevel (the equipped bag's level).
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -14,7 +15,9 @@ type PlayerData = {
 	Bag: number, -- money carried ($), counted in the invariant
 	Items: { [string]: number }, -- items in the bag by kind (Cash, Gold, Diamond)
 	Space: number, -- bag spots used (the bag holds items, not money: user 2026-11-12)
-	BagLevel: number,
+	BagId: string, -- equipped bag (LoopConfig.Bags; user 2026-11-14)
+	BagsOwned: { [string]: boolean },
+	BagLevels: { [string]: number }, -- bag id -> capacity level (1 = base)
 	Tokens: number,
 	TokenCarry: number, -- fraction of a token not yet paid (token bonus)
 	Gems: number, -- [Placeholder] second currency; no source yet (user 2026-11-12), shown on the HUD
@@ -34,6 +37,14 @@ for toolName, tool in LoopConfig.Upgrades.Tools do
 		UPGRADE_DEFS[def.Id] = def
 		UPGRADE_TOOL[def.Id] = toolName
 	end
+end
+
+-- bags by id, in ladder order (user 2026-11-14)
+local BAG_DEFS: { [string]: any } = {}
+local BAG_ORDER: { string } = {}
+for _, def in LoopConfig.Bags do
+	BAG_DEFS[def.Id] = def
+	table.insert(BAG_ORDER, def.Id)
 end
 
 local LoopState = {}
@@ -98,10 +109,24 @@ local IS_STUDIO = game:GetService("RunService"):IsStudio()
 local function devStats(player: Player): { [string]: number }?
 	return if IS_STUDIO then DEV_STATS[player.UserId] else nil
 end
+-- a bag's capacity at its level for this player (the equipped one by default)
+local function capacityOf(data: PlayerData, id: string): number
+	local def = BAG_DEFS[id] or BAG_DEFS[LoopConfig.DefaultBag]
+	return def.Capacity[data.BagLevels[id] or 1] or def.Capacity[1]
+end
 local function bagCapacity(player: Player, data: PlayerData): number
-	local capacity = LoopConfig.BagLevels[data.BagLevel].Capacity
+	local capacity = capacityOf(data, data.BagId)
 	local dev = if IS_STUDIO then DEV_BAG_CAPACITY[player.UserId] else nil
 	return if dev then math.max(capacity, dev) else capacity
+end
+local function ownedText(data: PlayerData): string
+	local list = {}
+	for _, id in BAG_ORDER do
+		if data.BagsOwned[id] then
+			table.insert(list, id .. ":" .. (data.BagLevels[id] or 1))
+		end
+	end
+	return table.concat(list, ",")
 end
 
 -- Values last written per player (Agent A, 2026-11-13, performance audit): a publish (every grab, deposit, payout...)
@@ -130,7 +155,9 @@ local function publishPlayer(player: Player, data: PlayerData)
 	set(player, cache, "BagCash", data.Items.Cash or 0)
 	set(player, cache, "BagGold", data.Items.Gold or 0)
 	set(player, cache, "BagDiamond", data.Items.Diamond or 0)
-	set(player, cache, "BagLevel", data.BagLevel)
+	set(player, cache, "BagId", data.BagId)
+	set(player, cache, "BagsOwned", ownedText(data))
+	set(player, cache, "BagLevel", data.BagLevels[data.BagId] or 1)
 	set(player, cache, "BagCapacity", bagCapacity(player, data))
 	set(player, cache, "Tokens", data.Tokens)
 	set(player, cache, "Gems", data.Gems)
@@ -204,7 +231,7 @@ function LoopState.AddPlayer(player: Player)
 	if playerData[player] then
 		return
 	end
-	local data: PlayerData = { Bag = 0, Items = { Cash = 0, Gold = 0, Diamond = 0 }, Space = 0, BagLevel = 1, Tokens = DEV_START_TOKENS[player.UserId] or (if IS_STUDIO then STUDIO_START_TOKENS[player.UserId] else nil) or 0, TokenCarry = 0, Gems = 0, Tool = LoopConfig.Upgrades.DefaultTool, Levels = {}, UpgradeCount = 0 }
+	local data: PlayerData = { Bag = 0, Items = { Cash = 0, Gold = 0, Diamond = 0 }, Space = 0, BagId = LoopConfig.DefaultBag, BagsOwned = { [LoopConfig.DefaultBag] = true }, BagLevels = {}, Tokens = DEV_START_TOKENS[player.UserId] or (if IS_STUDIO then STUDIO_START_TOKENS[player.UserId] else nil) or 0, TokenCarry = 0, Gems = 0, Tool = LoopConfig.Upgrades.DefaultTool, Levels = {}, UpgradeCount = 0 }
 	playerData[player] = data
 	publishPlayer(player, data)
 end
@@ -473,14 +500,61 @@ function LoopState.TrySpendTokens(player: Player, cost: number): boolean
 	return true
 end
 
+-- the equipped bag's capacity level
 function LoopState.SetBagLevel(player: Player, level: number)
 	local data = playerData[player]
 	if not data then
 		return
 	end
-	data.BagLevel = level
+	data.BagLevels[data.BagId] = level
 	data.UpgradeCount += 1
 	publishPlayer(player, data)
+end
+
+-- the equipped bag: its definition (LoopConfig.Bags) and level
+function LoopState.GetBag(player: Player): (any, number)
+	local data = playerData[player]
+	local id = if data then data.BagId else LoopConfig.DefaultBag
+	return BAG_DEFS[id], if data then data.BagLevels[id] or 1 else 1
+end
+
+-- BAG zone rack (user 2026-11-14, BagService): buys a bag (tokens) and equips it, or equips one already owned. A bag
+-- that cannot hold what is carried now is not equipped (bought, it waits on the rack).
+function LoopState.BuyOrEquipBag(player: Player, id: string)
+	local data = playerData[player]
+	local def = BAG_DEFS[id]
+	if not data or not def then
+		return
+	end
+	if not data.BagsOwned[id] then
+		if data.Tokens < def.Cost then
+			LoopState.Notify(player, string.format("Need %d tokens for the %s", def.Cost, def.Name))
+			return
+		end
+		data.Tokens -= def.Cost
+		data.BagsOwned[id] = true
+		data.UpgradeCount += 1
+		if data.Space <= capacityOf(data, id) then
+			data.BagId = id
+		end
+		publishPlayer(player, data)
+		if data.BagId == id then
+			LoopState.Notify(player, string.format("%s bought: holds %d items", def.Name, capacityOf(data, id)))
+		else
+			LoopState.Notify(player, string.format("%s bought: empty your bag, then equip it here", def.Name))
+		end
+		return
+	end
+	if data.BagId == id then
+		return
+	end
+	if data.Space > capacityOf(data, id) then
+		LoopState.Notify(player, string.format("Empty your bag first: the %s holds %d items", def.Name, capacityOf(data, id)))
+		return
+	end
+	data.BagId = id
+	publishPlayer(player, data)
+	LoopState.Notify(player, def.Name .. " equipped")
 end
 
 -- Short feedback text for one player's HUD (no remotes needed).

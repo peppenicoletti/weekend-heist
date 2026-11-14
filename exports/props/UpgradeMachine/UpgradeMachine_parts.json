@@ -1,0 +1,804 @@
+{
+ "model": "UpgradeMachine",
+ "units": "1 Blender unit = 1 stud",
+ "total_tris": 7532,
+ "size_studs_gltf_xyz": [
+  7.985,
+  10.513,
+  4.53
+ ],
+ "front": "Blender -Y = glTF +Z",
+ "lever_pull_deg": 110,
+ "lever_axis": "Blender +X (pull: knob forward and down)",
+ "parts": [
+  {
+   "name": "Button_Center",
+   "kind": "glow",
+   "tris": 44,
+   "origin_blender": [
+    0.0,
+    -1.4605,
+    4.504
+   ],
+   "origin_gltf": [
+    0.0,
+    4.504,
+    1.4605
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    4.504,
+    1.4605
+   ],
+   "size_gltf": [
+    1.1263,
+    0.3735,
+    0.5354
+   ],
+   "studio": "Material Neon, Color = rest glow colour, CanCollide off",
+   "rest_rgb": [
+    43,
+    240,
+    110
+   ]
+  },
+  {
+   "name": "Glow_Arrow",
+   "kind": "glow",
+   "tris": 20,
+   "origin_blender": [
+    0.0,
+    -0.3353,
+    5.6297
+   ],
+   "origin_gltf": [
+    0.0,
+    5.6297,
+    0.3353
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    5.6297,
+    0.3353
+   ],
+   "size_gltf": [
+    1.9023,
+    2.353,
+    0.3704
+   ],
+   "studio": "Material Neon, Color = rest glow colour, CanCollide off",
+   "rest_rgb": [
+    43,
+    240,
+    110
+   ]
+  },
+  {
+   "name": "Glow_BaseStrips",
+   "kind": "glow",
+   "tris": 36,
+   "origin_blender": [
+    0.0,
+    -0.2566,
+    0.2878
+   ],
+   "origin_gltf": [
+    0.0,
+    0.2878,
+    0.2566
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    0.2878,
+    0.2566
+   ],
+   "size_gltf": [
+    7.9845,
+    0.1502,
+    3.9422
+   ],
+   "studio": "Material Neon, Color = rest glow colour, CanCollide off",
+   "rest_rgb": [
+    43,
+    240,
+    110
+   ]
+  },
+  {
+   "name": "Glow_Gem",
+   "kind": "glow",
+   "tris": 44,
+   "origin_blender": [
+    0.0,
+    -0.2878,
+    9.6928
+   ],
+   "origin_gltf": [
+    0.0,
+    9.6928,
+    0.2878
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    9.6928,
+    0.2878
+   ],
+   "size_gltf": [
+    0.4505,
+    0.4631,
+    0.1001
+   ],
+   "studio": "Material Neon, Color = rest glow colour, CanCollide off",
+   "rest_rgb": [
+    60,
+    255,
+    150
+   ]
+  },
+  {
+   "name": "Glow_Letter1_U",
+   "kind": "glow",
+   "tris": 48,
+   "origin_blender": [
+    -2.1025,
+    -0.7008,
+    8.2786
+   ],
+   "origin_gltf": [
+    -2.1025,
+    8.2786,
+    0.7008
+   ],
+   "bbox_centre_gltf": [
+    -2.1025,
+    8.2786,
+    0.7008
+   ],
+   "size_gltf": [
+    0.6007,
+    0.9311,
+    0.1752
+   ],
+   "studio": "Material Neon, Color = rest glow colour, CanCollide off",
+   "rest_rgb": [
+    43,
+    240,
+    110
+   ]
+  },
+  {
+   "name": "Glow_Letter2_P",
+   "kind": "glow",
+   "tris": 84,
+   "origin_blender": [
+    -1.4017,
+    -0.7008,
+    8.2786
+   ],
+   "origin_gltf": [
+    -1.4017,
+    8.2786,
+    0.7008
+   ],
+   "bbox_centre_gltf": [
+    -1.4017,
+    8.2786,
+    0.7008
+   ],
+   "size_gltf": [
+    0.6007,
+    0.9311,
+    0.1752
+   ],
+   "studio": "Material Neon, Color = rest glow colour, CanCollide off",
+   "rest_rgb": [
+    43,
+    240,
+    110
+   ]
+  },
+  {
+   "name": "Glow_Letter3_G",
+   "kind": "glow",
+   "tris": 84,
+   "origin_blender": [
+    -0.7008,
+    -0.7008,
+    8.2786
+   ],
+   "origin_gltf": [
+    -0.7008,
+    8.2786,
+    0.7008
+   ],
+   "bbox_centre_gltf": [
+    -0.7008,
+    8.2786,
+    0.7008
+   ],
+   "size_gltf": [
+    0.6007,
+    0.9311,
+    0.1752
+   ],
+   "studio": "Material Neon, Color = rest glow colour, CanCollide off",
+   "rest_rgb": [
+    43,
+    240,
+    110
+   ]
+  },
+  {
+   "name": "Glow_Letter4_R",
+   "kind": "glow",
+   "tris": 108,
+   "origin_blender": [
+    0.0,
+    -0.7008,
+    8.2786
+   ],
+   "origin_gltf": [
+    0.0,
+    8.2786,
+    0.7008
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    8.2786,
+    0.7008
+   ],
+   "size_gltf": [
+    0.6007,
+    0.9311,
+    0.1752
+   ],
+   "studio": "Material Neon, Color = rest glow colour, CanCollide off",
+   "rest_rgb": [
+    43,
+    240,
+    110
+   ]
+  },
+  {
+   "name": "Glow_Letter5_A",
+   "kind": "glow",
+   "tris": 84,
+   "origin_blender": [
+    0.7008,
+    -0.7008,
+    8.2786
+   ],
+   "origin_gltf": [
+    0.7008,
+    8.2786,
+    0.7008
+   ],
+   "bbox_centre_gltf": [
+    0.7008,
+    8.2786,
+    0.7008
+   ],
+   "size_gltf": [
+    0.6007,
+    0.9311,
+    0.1752
+   ],
+   "studio": "Material Neon, Color = rest glow colour, CanCollide off",
+   "rest_rgb": [
+    43,
+    240,
+    110
+   ]
+  },
+  {
+   "name": "Glow_Letter6_D",
+   "kind": "glow",
+   "tris": 72,
+   "origin_blender": [
+    1.4017,
+    -0.7008,
+    8.2786
+   ],
+   "origin_gltf": [
+    1.4017,
+    8.2786,
+    0.7008
+   ],
+   "bbox_centre_gltf": [
+    1.4017,
+    8.2786,
+    0.7008
+   ],
+   "size_gltf": [
+    0.6007,
+    0.9311,
+    0.1752
+   ],
+   "studio": "Material Neon, Color = rest glow colour, CanCollide off",
+   "rest_rgb": [
+    43,
+    240,
+    110
+   ]
+  },
+  {
+   "name": "Glow_Letter7_E",
+   "kind": "glow",
+   "tris": 60,
+   "origin_blender": [
+    2.1025,
+    -0.7008,
+    8.2786
+   ],
+   "origin_gltf": [
+    2.1025,
+    8.2786,
+    0.7008
+   ],
+   "bbox_centre_gltf": [
+    2.1025,
+    8.2786,
+    0.7008
+   ],
+   "size_gltf": [
+    0.6007,
+    0.9311,
+    0.1752
+   ],
+   "studio": "Material Neon, Color = rest glow colour, CanCollide off",
+   "rest_rgb": [
+    43,
+    240,
+    110
+   ]
+  },
+  {
+   "name": "Button_Left",
+   "kind": "moving",
+   "tris": 44,
+   "origin_blender": [
+    -1.6269,
+    -1.4204,
+    4.4261
+   ],
+   "origin_gltf": [
+    -1.6269,
+    4.4261,
+    1.4204
+   ],
+   "bbox_centre_gltf": [
+    -1.6269,
+    4.4261,
+    1.4204
+   ],
+   "size_gltf": [
+    0.9386,
+    0.3054,
+    0.4349
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Button_Right",
+   "kind": "moving",
+   "tris": 44,
+   "origin_blender": [
+    1.6269,
+    -1.4204,
+    4.4261
+   ],
+   "origin_gltf": [
+    1.6269,
+    4.4261,
+    1.4204
+   ],
+   "bbox_centre_gltf": [
+    1.6269,
+    4.4261,
+    1.4204
+   ],
+   "size_gltf": [
+    0.9386,
+    0.3054,
+    0.4349
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Lever",
+   "kind": "moving",
+   "tris": 160,
+   "origin_blender": [
+    3.5042,
+    -0.4505,
+    4.2676
+   ],
+   "origin_gltf": [
+    3.5042,
+    4.2676,
+    0.4505
+   ],
+   "bbox_centre_gltf": [
+    3.5042,
+    5.0498,
+    0.4693
+   ],
+   "size_gltf": [
+    0.6508,
+    2.3153,
+    0.7884
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Screen_Bezel",
+   "kind": "moving",
+   "tris": 352,
+   "origin_blender": [
+    0.0,
+    -0.3635,
+    5.7208
+   ],
+   "origin_gltf": [
+    0.0,
+    5.7208,
+    0.3635
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    5.7208,
+    0.3635
+   ],
+   "size_gltf": [
+    4.2551,
+    2.8862,
+    0.5917
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Body_Base",
+   "kind": "static",
+   "tris": 196,
+   "origin_blender": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_gltf": [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    0.6508,
+    -0.0
+   ],
+   "size_gltf": [
+    7.9845,
+    1.3015,
+    4.5304
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Body_Console",
+   "kind": "static",
+   "tris": 252,
+   "origin_blender": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_gltf": [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    3.8537,
+    1.3704
+   ],
+   "size_gltf": [
+    6.1073,
+    1.5251,
+    1.4142
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Body_Lower",
+   "kind": "static",
+   "tris": 1256,
+   "origin_blender": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_gltf": [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    2.6406,
+    -0.0
+   ],
+   "size_gltf": [
+    6.9583,
+    2.6782,
+    4.1299
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Body_Main",
+   "kind": "static",
+   "tris": 1992,
+   "origin_blender": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_gltf": [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    4.5805,
+    -0.657
+   ],
+   "size_gltf": [
+    7.4589,
+    6.5578,
+    2.7408
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Body_Upper",
+   "kind": "static",
+   "tris": 1716,
+   "origin_blender": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_gltf": [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    8.9857,
+    -0.5757
+   ],
+   "size_gltf": [
+    7.1335,
+    3.0536,
+    2.2777
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Console_ButtonRim",
+   "kind": "static",
+   "tris": 44,
+   "origin_blender": [
+    0.0,
+    -1.4032,
+    4.3927
+   ],
+   "origin_gltf": [
+    0.0,
+    4.3927,
+    1.4032
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    4.3927,
+    1.4032
+   ],
+   "size_gltf": [
+    1.3516,
+    0.3419,
+    0.59
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Lever_Mount",
+   "kind": "static",
+   "tris": 56,
+   "origin_blender": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_gltf": [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   "bbox_centre_gltf": [
+    3.4041,
+    4.2676,
+    0.4505
+   ],
+   "size_gltf": [
+    0.5006,
+    1.2515,
+    1.2515
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Screen_Panel",
+   "kind": "static",
+   "tris": 108,
+   "origin_blender": [
+    0.0,
+    -0.2115,
+    5.7038
+   ],
+   "origin_gltf": [
+    0.0,
+    5.7038,
+    0.2115
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    5.7038,
+    0.2115
+   ],
+   "size_gltf": [
+    3.9046,
+    2.3975,
+    0.3455
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Screen_Wrench",
+   "kind": "static",
+   "tris": 264,
+   "origin_blender": [
+    0.4819,
+    -0.4911,
+    5.432
+   ],
+   "origin_gltf": [
+    0.4819,
+    5.432,
+    0.4911
+   ],
+   "bbox_centre_gltf": [
+    0.4819,
+    5.432,
+    0.4911
+   ],
+   "size_gltf": [
+    2.1442,
+    1.6366,
+    0.283
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  },
+  {
+   "name": "Sign_Frame",
+   "kind": "static",
+   "tris": 364,
+   "origin_blender": [
+    0.0,
+    -0.3754,
+    8.2786
+   ],
+   "origin_gltf": [
+    0.0,
+    8.2786,
+    0.3754
+   ],
+   "bbox_centre_gltf": [
+    0.0,
+    8.2786,
+    0.3754
+   ],
+   "size_gltf": [
+    5.4815,
+    1.6395,
+    0.6758
+   ],
+   "studio": "Color white (vertex colours), CanCollide off, CanQuery off, CanTouch off"
+  }
+ ],
+ "helpers": {
+  "Pivot_Lever": {
+   "blender": [
+    3.5042,
+    -0.4505,
+    4.2676
+   ],
+   "gltf": [
+    3.5042,
+    4.2676,
+    0.4505
+   ]
+  },
+  "Fx_Sign": {
+   "blender": [
+    0.0,
+    -0.8886,
+    8.2723
+   ],
+   "gltf": [
+    0.0,
+    8.2723,
+    0.8886
+   ]
+  },
+  "Fx_Screen": {
+   "blender": [
+    0.0,
+    -0.7884,
+    5.7443
+   ],
+   "gltf": [
+    0.0,
+    5.7443,
+    0.7884
+   ]
+  },
+  "Fx_Base": {
+   "blender": [
+    0.0,
+    -2.3903,
+    0.3004
+   ],
+   "gltf": [
+    0.0,
+    0.3004,
+    2.3903
+   ]
+  },
+  "Prompt_Spot": {
+   "blender": [
+    0.0,
+    -2.14,
+    4.1299
+   ],
+   "gltf": [
+    0.0,
+    4.1299,
+    2.14
+   ]
+  }
+ },
+ "gate": {
+  "Body_Main": {
+   "passed": true,
+   "fails": [],
+   "tris": 1992
+  },
+  "Body_Upper": {
+   "passed": true,
+   "fails": [],
+   "tris": 1716
+  },
+  "Lever": {
+   "passed": true,
+   "fails": [],
+   "tris": 160
+  },
+  "Sign_Frame": {
+   "passed": true,
+   "fails": [],
+   "tris": 364
+  }
+ }
+}

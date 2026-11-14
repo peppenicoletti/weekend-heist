@@ -705,9 +705,11 @@ function VaultSystem.Init(casino: Folder): (number, number)
 	if LoopConfig.MachineCapacity % VALUE ~= 0 then
 		warn("[VaultSystem] MachineCapacity should be a multiple of BundleValue")
 	end
-	for _, level in LoopConfig.BagLevels do
-		if level.Capacity % VALUE ~= 0 then
-			warn("[VaultSystem] bag capacities should be multiples of BundleValue")
+	for _, bag in LoopConfig.Bags do
+		for _, capacity in bag.Capacity do
+			if capacity % VALUE ~= 0 then
+				warn("[VaultSystem] bag capacities should be multiples of BundleValue")
+			end
 		end
 	end
 

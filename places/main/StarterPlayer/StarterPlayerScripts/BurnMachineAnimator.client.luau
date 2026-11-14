@@ -38,6 +38,30 @@
 --   mouth, embers at the crown, a glowing core, coins + a fire fountain at the jackpot). The shot to v3 is the infernal
 --   version of v2's: red-orange glow and flash, magma shockwaves, glowing embers instead of coins, a fire pillar,
 --   lower sounds, stronger shake.
+-- Growth + VFX (user 2026-11-14): the machine grows with every HOT MACHINES level (x1 at Lv 1 to x1.4 at Lv 11, this
+--   client only, a bouncy pop once the Upgrade window closes; v1, v2 and v3 alike). New VFX on top of the old ones:
+--   v3 makes a crater when it lands from its big jump (magma, rim rocks, cracks, flying rocks, dust; gone in ~3.6 s),
+--   dust on its small hops, lava cracks spreading on the floor while it burns; v2 lands its jackpot jump with golden
+--   shockwaves and a coin splash and throws golden lightning arcs while it burns; both send a light pillar up to the
+--   ceiling at every jackpot; craters / impacts / jackpots shake the local camera a little within SHAKE_RANGE.
+-- Upgraded BURN machine (Agent A, user 2026-11-14): A's Blender model (ReplicatedStorage.Assets.BurnMachineUpgrade, clips
+--   in Shared.BurnMachineUpgrade.Data, baked by the repo's assets/props/BurnMachineUpgrade/bake_anim_data.py) is the
+--   second transformation, added without replacing anything: v1, gold v2 (Lv 6), this one (Lv 8, theme Blaze), infernal
+--   v3 (Lv 11). Its own clips: Idle (bulbs, flames), Burning (lever, buttons, the reels spin and stop on flames, bulb chase,
+--   roaring flames, throbbing cabinet), Jackpot (crouch, jump, landing with blazeImpact, flare). It shows v3's point VFX
+--   (its Att_* nodes) without the lava, and the v1 rings. Effects that belong to one machine are keyed by its theme
+--   (Gold = v2, Infernal = v3), not by its stage number.
+-- Levels and sizes (Agent A, user 2026-11-14: "every upgrade bigger than the one before", evolutions spread over the 11
+--   levels; order changed the same day: A's upgraded BURN machine first, B's gold machine second): v1 Lv 1-3, upgraded
+--   BURN Lv 4-6, gold Lv 7-9, infernal Lv 10-11. Each stage has a Size (x its template, on top of the level growth, VFX
+--   included) so that every evolution is at least 6% taller and 10% bigger (sqrt of height x width) than the level
+--   before, and no narrower: heights 7.96 / 8.28 / 8.60 / 9.18 / 9.51 / 9.84 / 11.86 / 12.24 / 12.62 / 13.40 / 13.80
+--   studs at Lv 1..11. The BURN MACHINE sign and the cash count follow the machine's top (placeLabels) and the evolution
+--   shot frames the bigger machine.
+-- Wider infernal machine + fitted conveyors (Agent A, user 2026-11-14): v3 is widened when its data loads (STAGES Widen:
+--   the structure x1.35 in width, the detail groups keep their proportions; B's data modules untouched), its Size re-tuned
+--   (13.40 x 10.30 / 13.80 x 10.60 studs at Lv 10 / 11 after the swap). placeFeed tells A's DepositFx how far the shown
+--   machine's sides are at belt height (machine attributes FeedXMinus / FeedXPlus), so the side conveyors stop there.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -54,6 +78,14 @@ local CROSSFADE = 0.15
 local NEAR = 120 -- studs: full rate inside, 1/4 rate up to FAR, paused beyond
 local FAR = 300
 local VIEW_RADIUS = 16 -- studs around the machine (4 studs above its origin) that must be out of view to skip placing it
+local GROWTH_MAX = 0.4 -- extra size at the last HOT MACHINES level (user 2026-11-14: +40%)
+local GROWTH_LEVELS = 10 -- levels over which it grows (Lv 1 -> Lv 11)
+local V1_HEIGHT = 7.96 -- studs: v1's height at growth 1 (measured 2026-11-14, rest pose)
+local FLOOR_FX_MAX = 1 + GROWTH_MAX -- the floor marks (lava cracks, crater) never get bigger than at v3's old Lv 11 size,
+-- so they stay on the dais however big the machine is (A, 2026-11-14)
+local CEILING_FALLBACK = 24 -- light pillar height when no ceiling is found above the machine
+local SHAKE_RANGE = 25 -- studs: the local camera shakes on craters / impacts / jackpots this close to the machine
+local CRATER_EVERY = 3.5 -- seconds: at most one crater in this time (a fast burn jumps more often)
 
 -- true when a sphere (centre, radius) can be on screen: inside the cone that reaches the view's corners
 local function inView(cam: Camera, centre: Vector3, radius: number): boolean
@@ -101,6 +133,17 @@ local V1_FX_COPIES_V2: { FxCopyDef } = {
 	{ H = 5.0, Scale = 1.05, Yaw = 60, Phase = 0.66, Flip = false, Groups = { "FX_Aura" } },
 	{ H = 6.75, Scale = 0.55, Yaw = 60, Phase = 0.5, Flip = true, Groups = { "FX_Aura" } }, -- round the crown
 }
+-- the upgraded BURN machine (Blaze) is wider and taller than v2 (base 5.7 x 4.3 studs, 8.2 tall at growth 1): the rings
+-- sit at the base, the reels, the BURN sign and round the emblem flame
+local V1_FX_COPIES_BLAZE: { FxCopyDef } = {
+	{ H = 1.2, Scale = 1.5, Yaw = 0, Phase = 0, Flip = false, Groups = V1_FX_ALL },
+	{ H = 1.2, Scale = 1.5, Yaw = 180, Phase = 0, Flip = false, Groups = { "FX_Aura" } },
+	{ H = 3.6, Scale = 1.35, Yaw = 120, Phase = 0.33, Flip = true, Groups = { "FX_Aura", "FX_Ring" } },
+	{ H = 3.6, Scale = 1.35, Yaw = 300, Phase = 0.33, Flip = true, Groups = { "FX_Aura" } },
+	{ H = 5.9, Scale = 1.25, Yaw = 240, Phase = 0.66, Flip = false, Groups = { "FX_Aura", "FX_Ring", "FX_Burst" } },
+	{ H = 5.9, Scale = 1.25, Yaw = 60, Phase = 0.66, Flip = false, Groups = { "FX_Aura" } },
+	{ H = 8.0, Scale = 0.6, Yaw = 60, Phase = 0.5, Flip = true, Groups = { "FX_Aura" } }, -- round the emblem flame
+}
 local V1_AURA_HEIGHT = 1.05 -- studs above v1's origin where its ring turns (at v1's own scale)
 local FX_STAGGER = 0.08 -- seconds between the copies' one-shots
 -- v3 is narrower (body 2.7 x 1.9 studs, base 3.7 x 2.7): base ring, the model's own Att_RingCenter (2.96), the sign,
@@ -129,12 +172,34 @@ type StageDef = {
 	End: string?,
 	Fx: { FxCopyDef },
 	Theme: string,
+	JumpNode: string, -- node whose height is the machine's jump (its landings make craters / impacts)
+	Height: number, -- studs at growth 1 and Size 1 (template AnimScale, rest pose; measured 2026-11-14)
+	Size: number?, -- x the template's size, on top of the level growth (and its VFX with it)
+	Widen: { X: number, Keep: { string } }?, -- wider in X when its data loads (see widen)
+}
+-- v3's detail groups that keep their proportions when it is widened (they only move outward with the structure)
+local V3_KEEP = {
+	"Reel_1", "Reel_2", "Reel_3", "Text_BURN", "Text_JACKPOT", "CrownEmblem", "Fire_Crown", "Fire_TowerL", "Fire_TowerR",
+	"Fire_BaseFL", "Fire_BaseFR", "Fire_BaseBL", "Fire_BaseR", "CoreFlame_0", "CoreFlame_1", "CoreFlame_2", "LeverHousing", "LeverArm",
+	"Chain_L1", "Chain_L2", "Chain_R", "Gear_L_Main", "Gear_L_Small", "Gear_R_Main", "Gear_R_Small", "Banner",
 }
 local STAGES: { [number]: StageDef } = {
-	[2] = { Level = 6, Template = "BurnMachineV2", Data = "BurnMachineV2", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot", Fx = V1_FX_COPIES_V2, Theme = "Gold" },
+	-- one evolution every 3 levels; Size makes each one start bigger than the level before (see the header). Order (user
+	-- 2026-11-14): A's upgraded BURN machine is the first evolution, B's gold machine the second, the infernal the last
+	[2] = {
+		Level = 4, Template = "BurnMachineUpgrade", Data = "BurnMachineUpgrade", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot",
+		Fx = V1_FX_COPIES_BLAZE, Theme = "Blaze", JumpNode = "BurnMachine", Height = 8.2, Size = 1.0,
+	},
 	[3] = {
-		Level = 11, Template = "BurnMachineV3", Data = "BurnMachineV3", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot",
-		Start = "Activation", End = "Cooldown", Fx = V1_FX_COPIES_V3, Theme = "Infernal",
+		Level = 7, Template = "BurnMachineV2", Data = "BurnMachineV2", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot",
+		Fx = V1_FX_COPIES_V2, Theme = "Gold", JumpNode = "Body", Height = 7.19,
+		Size = 1.33, -- narrow: tall enough to be bigger than, and as wide as, the BURN machine at Lv 6
+	},
+	[4] = {
+		Level = 10, Template = "BurnMachineV3", Data = "BurnMachineV3", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot",
+		Start = "Activation", End = "Cooldown", Fx = V1_FX_COPIES_V3, Theme = "Infernal", JumpNode = "BurnMachine", Height = 7.04,
+		Size = 1.4, -- widened (5.4 studs wide at growth 1, was 4.1); bigger than the gold machine at Lv 9
+		Widen = { X = 1.35, Keep = V3_KEEP },
 	},
 }
 
@@ -163,6 +228,11 @@ local THEMES: { [string]: Theme } = {
 		Embers = true, Rays = { Color3.fromRGB(255, 190, 70), Color3.fromRGB(255, 60, 15) }, Shake = 1.6, Pitch = 0.8, Coins = false,
 		Pillar = true,
 	},
+	Blaze = {
+		Glow = Color3.fromRGB(255, 130, 20), Edge = Color3.fromRGB(255, 225, 110), Flash = Color3.fromRGB(255, 205, 130),
+		Waves = { Color3.fromRGB(255, 110, 20), GOLD, WHITE }, Chips = { GOLD, Color3.fromRGB(255, 130, 20), GOLD_DEEP },
+		Embers = false, Rays = { GOLD, Color3.fromRGB(255, 110, 20) }, Shake = 1.3, Pitch = 0.9, Coins = true, Pillar = true,
+	},
 }
 
 ----------------------------------------------------------------------------------------------------
@@ -175,7 +245,13 @@ type FxCopy = {
 	Rig: Anim.Rig,
 	Pose: Anim.Pose,
 	Phase: number,
+	Root: BasePart, -- the copy's origin part (moved when the machine grows)
+	Def: FxCopyDef,
+	V1Scale: number, -- v1's own AnimScale (the copies are sized from it)
 }
+
+-- one segment of a lava crack on the floor (v3), in the machine's floor plane at growth 1
+type LavaCrack = { Part: Part, Start: Vector2, Dir: Vector2, Len: number, Order: number, Phase: number }
 
 -- an evolved machine (v2 or v3) shown to this player instead of v1
 type EvoMachine = {
@@ -184,7 +260,20 @@ type EvoMachine = {
 	A: any, -- that stage's GltfNodeAnim
 	Def: StageDef,
 	Stage: number,
-	Base: number, -- AnimScale of the template
+	Base: number, -- AnimScale now (TemplateScale x Growth)
+	TemplateScale: number, -- AnimScale of the template
+	Growth: number, -- size now: the HOT MACHINES level growth (1 .. 1 + GROWTH_MAX) x Size
+	Size: number, -- the stage's Size
+	Points: { { A: Attachment, Base: Vector3 } }, -- VFX attachments on the root, positions at growth 1
+	JumpIdx: number?, -- index of Def.JumpNode
+	AirPeak: number, -- highest jump height since it left the floor
+	LastCrater: number,
+	Lava: { LavaCrack },
+	LavaGrow: number, -- 0..1, how far the cracks have spread
+	NextArc: number, -- os.clock() of v2's next lightning arc
+	Spark: Attachment?, -- moved to an arc's end to throw sparks there
+	SparkFx: ParticleEmitter?,
+	Dust: ParticleEmitter?,
 	Clip: string,
 	Time: number,
 	Loop: boolean,
@@ -211,6 +300,7 @@ type EvoMachine = {
 
 type Player = {
 	Rig: Anim.Rig,
+	BaseScale: number, -- v1's AnimScale (Rig.Scale = BaseScale x growth)
 	Clip: string,
 	Time: number,
 	Loop: boolean,
@@ -227,13 +317,81 @@ type Player = {
 
 local players: { [Model]: Player } = {}
 local shown = 1 -- stage this client shows (1 = v1)
+local growth = 1 -- the machine's size now (x its normal size)
+local growthTarget = 1 -- the size this player's HOT MACHINES level asks for
 
 local fxFolder = Instance.new("Folder")
 fxFolder.Name = "WH_BurnMachineV2"
 fxFolder.Parent = workspace
 
+-- A (user 2026-11-14, "model the last upgrade wider"): the user's GLB is not at hand and v3's meshes are merged per
+-- material across both sides, so the widening happens on the rig when the data loads (B's modules are untouched): the
+-- root is stretched by Widen.X in X, so the structure (base, body, sign frame, crown, lights) gets wider, and the detail
+-- groups in Widen.Keep are scaled back by the same factor, so they keep their proportions and only move outward.
+local function widen(a: any, w: { X: number, Keep: { string } })
+	local keep: { [string]: boolean } = {}
+	for _, name in w.Keep do
+		keep[name] = true
+	end
+	for i, n in a.Nodes do
+		local f = if n.P == 0 then w.X elseif keep[n.N] then 1 / w.X else nil
+		if f then
+			n.S = { n.S[1] * f, n.S[2], n.S[3] }
+			for _, clip in a.Clips do
+				local tr = clip.Tracks[i]
+				if tr and tr.S then
+					local v = tr.S.v
+					for k = 1, #v, 3 do
+						v[k] *= f
+					end
+				end
+			end
+		end
+	end
+end
+
+-- rest-pose boxes of a stage's meshes (glTF units, in the root's frame), for the conveyors' fit (placeFeed)
+type RestBox = { Min: Vector3, Max: Vector3 }
+local function restBoxes(a: any): { RestBox }
+	local nodes = a.Nodes
+	local kids: { [number]: { number } } = {}
+	for i, n in nodes do
+		kids[n.P] = kids[n.P] or {}
+		table.insert(kids[n.P], i)
+	end
+	local boxes: { RestBox } = {}
+	local function visit(i: number, ppos: Vector3, prot: CFrame, pscl: Vector3, isRoot: boolean)
+		local n = nodes[i]
+		local lp = Vector3.new(n.T[1], n.T[2], n.T[3])
+		local lr = CFrame.new(0, 0, 0, n.R[1], n.R[2], n.R[3], n.R[4])
+		local ls = Vector3.new(n.S[1], n.S[2], n.S[3])
+		local pos = if isRoot then lp else ppos + prot:VectorToWorldSpace(lp * pscl)
+		local rot = if isRoot then lr else prot * lr
+		local scl = if isRoot then ls else pscl * ls
+		if n.M then
+			local me = a.Meshes[n.M]
+			local c = pos + rot:VectorToWorldSpace(Vector3.new(me.C[1], me.C[2], me.C[3]) * scl)
+			local h = Vector3.new(me.Z[1], me.Z[2], me.Z[3]) * scl / 2
+			local rx, uy, lz = rot.RightVector, rot.UpVector, rot.LookVector
+			local e = Vector3.new(
+				math.abs(rx.X * h.X) + math.abs(uy.X * h.Y) + math.abs(lz.X * h.Z),
+				math.abs(rx.Y * h.X) + math.abs(uy.Y * h.Y) + math.abs(lz.Y * h.Z),
+				math.abs(rx.Z * h.X) + math.abs(uy.Z * h.Y) + math.abs(lz.Z * h.Z)
+			)
+			table.insert(boxes, { Min = c - e, Max = c + e })
+		end
+		for _, c in kids[i] or {} do
+			visit(c, pos, rot, scl, false)
+		end
+	end
+	for _, r in kids[0] or {} do
+		visit(r, Vector3.zero, CFrame.identity, Vector3.one, true)
+	end
+	return boxes
+end
+
 -- a stage's template + clips, loaded once (nil while its assets are missing)
-type StageAssets = { Anim: any, Template: Model }
+type StageAssets = { Anim: any, Template: Model, Boxes: { RestBox } }
 local stageCache: { [number]: StageAssets } = {}
 local function stageReady(stage: number): StageAssets?
 	local cached = stageCache[stage]
@@ -256,7 +414,10 @@ local function stageReady(stage: number): StageAssets?
 		warn("[BurnMachineAnimator] " .. def.Data .. " data: " .. tostring(a))
 		return nil
 	end
-	local entry: StageAssets = { Anim = a, Template = template }
+	if def.Widen then
+		widen(a, def.Widen)
+	end
+	local entry: StageAssets = { Anim = a, Template = template, Boxes = restBoxes(a) }
 	stageCache[stage] = entry
 	return entry
 end
@@ -420,6 +581,389 @@ local function hideV1(p: Player, on: boolean)
 	end
 end
 
+----------------------------------------------------------------------------------------------------
+-- Spectacle VFX (user 2026-11-14): craters, lava, lightning, impacts, light pillars, camera shake
+----------------------------------------------------------------------------------------------------
+
+local function fxPart(name: string, size: Vector3, cf: CFrame, color: Color3, transparency: number, shape: Enum.PartType?): Part
+	local part = Instance.new("Part")
+	part.Name = name
+	part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch, part.CastShadow = true, false, false, false, false
+	part.Material = Enum.Material.Neon
+	part.Size = size
+	part.CFrame = cf
+	part.Color = color
+	part.Transparency = transparency
+	if shape then
+		part.Shape = shape
+	end
+	part.Parent = fxFolder
+	return part
+end
+
+-- a flat ring on the floor that grows and fades
+local function shockRing(c: Vector3, y: number, color: Color3, size: number, duration: number)
+	local disc = fxPart("ShockRing", Vector3.new(0.1, 1, 1), CFrame.new(c.X, y + 0.08, c.Z) * CFrame.Angles(0, 0, math.rad(90)), color, 0.2, Enum.PartType.Cylinder)
+	local t = TweenService:Create(disc, TweenInfo.new(duration, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = Vector3.new(0.1, size, size), Transparency = 1 })
+	t.Completed:Once(function()
+		disc:Destroy()
+	end)
+	t:Play()
+end
+
+-- coins (gold discs) or rocks thrown out from a ring round `c`, falling, bouncing and fading by `life` seconds
+local function flyChips(c: Vector3, floorY: number, count: number, colors: { Color3 }, coins: boolean, size: number, speed: NumberRange, life: number, ring: number)
+	local rng = Random.new()
+	local chips = {}
+	for i = 1, count do
+		local a = rng:NextNumber(0, math.pi * 2)
+		local from = c + Vector3.new(math.cos(a) * ring, 0, math.sin(a) * ring)
+		local color = colors[(i % #colors) + 1]
+		local part: Part
+		if coins then
+			part = fxPart("Coin", Vector3.new(0.12, 0.7, 0.7) * size, CFrame.new(from), color, 0, Enum.PartType.Cylinder)
+			part.Material = Enum.Material.SmoothPlastic
+		else
+			local s = rng:NextNumber(0.5, 1) * size
+			part = fxPart("Rock", Vector3.new(s, s * rng:NextNumber(0.6, 1), s), CFrame.new(from), color, 0)
+			if i % 3 ~= 0 then
+				part.Material = Enum.Material.Slate -- every third one stays glowing (molten)
+			end
+		end
+		local dir = Vector3.new(math.cos(a) * rng:NextNumber(0.4, 1), rng:NextNumber(0.6, 1.4), math.sin(a) * rng:NextNumber(0.4, 1)).Unit
+		table.insert(chips, { Part = part, Vel = dir * rng:NextNumber(speed.Min, speed.Max), Spin = Vector3.new(rng:NextNumber(-10, 10), rng:NextNumber(-10, 10), rng:NextNumber(-10, 10)), Rot = CFrame.new() })
+	end
+	local start = os.clock()
+	local conn: RBXScriptConnection
+	conn = RunService.RenderStepped:Connect(function(dt)
+		local t = os.clock() - start
+		for _, ch in chips do
+			ch.Vel += Vector3.new(0, -45 * dt, 0)
+			ch.Rot *= CFrame.Angles(ch.Spin.X * dt, ch.Spin.Y * dt, ch.Spin.Z * dt)
+			local pos = ch.Part.Position + ch.Vel * dt
+			if pos.Y < floorY + 0.3 then
+				pos = Vector3.new(pos.X, floorY + 0.3, pos.Z)
+				ch.Vel = Vector3.new(ch.Vel.X * 0.5, math.abs(ch.Vel.Y) * 0.3, ch.Vel.Z * 0.5)
+			end
+			ch.Part.CFrame = CFrame.new(pos) * ch.Rot
+			ch.Part.Transparency = math.clamp((t - life + 0.5) / 0.5, 0, 1)
+		end
+		if t > life then
+			conn:Disconnect()
+			for _, ch in chips do
+				ch.Part:Destroy()
+			end
+		end
+	end)
+end
+
+-- camera shake for the local player near the machine. The offset is taken off again before the camera scripts run, so
+-- it never builds up in the camera's own state.
+local shakeAmp, shakeStart, shakeEnd = 0, 0, 0
+local shakeOffset: CFrame? = nil
+local function shakeNear(at: Vector3, degrees: number, duration: number)
+	if localPlayer:GetAttribute("InCutscene") == true or localPlayer:GetAttribute("InMenu") == true then
+		return
+	end
+	local character = localPlayer.Character
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	if not hrp or not hrp:IsA("BasePart") then
+		return
+	end
+	local d = (hrp.Position - at).Magnitude
+	if d > SHAKE_RANGE then
+		return
+	end
+	local a = degrees * (1 - 0.6 * d / SHAKE_RANGE)
+	local now = os.clock()
+	local left = if shakeEnd > now then (shakeEnd - now) / math.max(0.01, shakeEnd - shakeStart) else 0
+	if a >= shakeAmp * left then
+		shakeAmp, shakeStart, shakeEnd = a, now, now + duration
+	end
+end
+RunService:BindToRenderStep("WH_BurnShakeUndo", Enum.RenderPriority.Camera.Value - 1, function()
+	local offset = shakeOffset
+	if offset then
+		shakeOffset = nil
+		local cam = workspace.CurrentCamera
+		if cam.CameraType ~= Enum.CameraType.Scriptable then
+			cam.CFrame = cam.CFrame * offset:Inverse()
+		end
+	end
+end)
+RunService:BindToRenderStep("WH_BurnShake", Enum.RenderPriority.Camera.Value + 1, function()
+	local now = os.clock()
+	if now >= shakeEnd then
+		return
+	end
+	local cam = workspace.CurrentCamera
+	if cam.CameraType == Enum.CameraType.Scriptable then
+		return
+	end
+	local k = (shakeEnd - now) / math.max(0.01, shakeEnd - shakeStart)
+	local a = math.rad(shakeAmp * k * k)
+	local offset = CFrame.Angles((math.random() - 0.5) * 2 * a, (math.random() - 0.5) * 2 * a, 0)
+	shakeOffset = offset
+	cam.CFrame = cam.CFrame * offset
+end)
+
+-- a jagged bolt of light from a to b, gone in a blink
+local function lightningArc(a: Vector3, b: Vector3, color: Color3, width: number)
+	local dir = b - a
+	local len = dir.Magnitude
+	if len < 0.1 then
+		return
+	end
+	local side = dir:Cross(Vector3.yAxis)
+	side = if side.Magnitude > 1e-3 then side.Unit else Vector3.xAxis
+	local up = side:Cross(dir).Unit
+	local pts = { a }
+	for i = 1, 5 do
+		local off = (side * (math.random() - 0.5) + up * (math.random() - 0.5)) * len * 0.22
+		table.insert(pts, a + dir * (i / 6) + off)
+	end
+	table.insert(pts, b)
+	local segs = {}
+	for i = 1, #pts - 1 do
+		local p0, p1 = pts[i], pts[i + 1]
+		table.insert(segs, fxPart("Arc", Vector3.new(width, width, (p1 - p0).Magnitude + width), CFrame.lookAt((p0 + p1) / 2, p1), color, 0))
+	end
+	task.delay(0.08, function()
+		for _, s in segs do
+			s.Transparency = 0.5
+		end
+	end)
+	task.delay(0.15, function()
+		for _, s in segs do
+			s:Destroy()
+		end
+	end)
+end
+
+-- v2 while burning: golden bolts from the cabinet's top corners down to the floor beside it, sparks where they land
+local function arcStep(m: EvoMachine, visible: boolean)
+	if not m.Busy or not visible or os.clock() < m.NextArc then
+		return
+	end
+	m.NextArc = os.clock() + 0.25 + math.random() * 0.45
+	local root = (m.Model.PrimaryPart :: BasePart).CFrame
+	local f = m.Growth
+	local sx = if math.random() < 0.5 then -1 else 1
+	local from = root * Vector3.new(sx * (1.5 + math.random() * 0.6) * f, (3.6 + math.random() * 2.8) * f, (math.random() - 0.5) * 2.2 * f)
+	local to = root * Vector3.new(sx * (2.4 + math.random() * 1.4) * f, 0.05, (math.random() - 0.3) * 3.2 * f)
+	lightningArc(from, to, if math.random() < 0.6 then GOLD else WHITE, 0.09 * f)
+	if m.Spark and m.SparkFx then
+		m.Spark.WorldPosition = to
+		m.SparkFx:Emit(6)
+	end
+end
+
+-- v3 while burning: glowing cracks spread across the floor round the base, segment by segment; they shrink back after
+local function lavaStep(m: EvoMachine, dt: number, visible: boolean)
+	if #m.Lava == 0 then
+		return
+	end
+	local target = if m.Busy then 1 else 0
+	if m.LavaGrow == target and target == 0 then
+		return -- hidden and staying hidden
+	end
+	if m.LavaGrow < target then
+		m.LavaGrow = math.min(target, m.LavaGrow + dt * 0.35)
+	elseif m.LavaGrow > target then
+		m.LavaGrow = math.max(target, m.LavaGrow - dt * 1.2)
+	end
+	if not visible and m.LavaGrow > 0 then
+		return
+	end
+	local g = m.LavaGrow
+	local root = (m.Model.PrimaryPart :: BasePart).CFrame
+	local f = math.min(m.Growth, FLOOR_FX_MAX)
+	local now = os.clock()
+	for _, c in m.Lava do
+		local k = math.clamp(g * 3 - (c.Order - 1), 0, 1)
+		if k <= 0.02 then
+			if c.Part.Transparency < 1 then
+				c.Part.Transparency = 1
+			end
+		else
+			local len = c.Len * k * f
+			local mid = c.Start * f + c.Dir * (len / 2)
+			c.Part.Size = Vector3.new(0.16 * f, 0.05, math.max(0.05, len))
+			c.Part.CFrame = root * CFrame.new(mid.X, 0.03, mid.Y) * CFrame.Angles(0, math.atan2(c.Dir.X, c.Dir.Y), 0)
+			c.Part.Transparency = 0.05 + 0.35 * (0.5 + 0.5 * math.sin(now * 3 + c.Phase))
+		end
+	end
+end
+
+-- v3 lands from its big jump: a crater (scorch, magma, rim rocks, cracks), shockwave, flying rocks, dust, flash, shake.
+-- Purely visual and temporary: everything fades and is gone in about 3.6 s.
+local function craterFx(m: EvoMachine)
+	local root = m.Model.PrimaryPart :: BasePart
+	local c = root.Position
+	local y = c.Y
+	local f = math.min(m.Growth, FLOOR_FX_MAX)
+	local rng = Random.new()
+	local parts: { Part } = {}
+	local function keep(p: Part): Part
+		table.insert(parts, p)
+		return p
+	end
+	local flat = CFrame.Angles(0, 0, math.rad(90))
+	local scorch = keep(fxPart("CraterScorch", Vector3.new(0.06, 10 * f, 10 * f), CFrame.new(c.X, y + 0.02, c.Z) * flat, Color3.fromRGB(28, 20, 18), 0.05, Enum.PartType.Cylinder))
+	scorch.Material = Enum.Material.Slate
+	local pool = keep(fxPart("CraterMagma", Vector3.new(0.07, 0.5, 0.5), CFrame.new(c.X, y + 0.04, c.Z) * flat, Color3.fromRGB(255, 80, 15), 0.1, Enum.PartType.Cylinder))
+	TweenService:Create(pool, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = Vector3.new(0.07, 7.5 * f, 7.5 * f) }):Play()
+	for i = 1, 16 do
+		local a = i / 16 * math.pi * 2 + rng:NextNumber(-0.15, 0.15)
+		local r = rng:NextNumber(3.6, 4.6) * f
+		local s = rng:NextNumber(0.6, 1.3) * f
+		local pos = Vector3.new(c.X + math.cos(a) * r, y, c.Z + math.sin(a) * r)
+		local cf = CFrame.new(pos) * CFrame.Angles(0, -a, 0) * CFrame.Angles(0, 0, math.rad(rng:NextNumber(15, 35)))
+		local rock = keep(fxPart("CraterRock", Vector3.new(s * 1.3, s, s), cf - Vector3.new(0, s, 0), Color3.fromRGB(58, 44, 40), 0))
+		rock.Material = Enum.Material.Slate
+		TweenService:Create(rock, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { CFrame = cf + Vector3.new(0, s * 0.05, 0) }):Play()
+	end
+	for _ = 1, 10 do
+		local a = rng:NextNumber(0, math.pi * 2)
+		local len = rng:NextNumber(3, 6.5) * f
+		local d = Vector3.new(math.cos(a), 0, math.sin(a))
+		local mid = Vector3.new(c.X, y + 0.05, c.Z) + d * (3 * f + len / 2)
+		keep(fxPart("CraterCrack", Vector3.new(0.18 * f, 0.06, len), CFrame.lookAt(mid, mid + d), Color3.fromRGB(255, 110, 25), 0.1))
+	end
+	shockRing(c, y, Color3.fromRGB(255, 140, 50), 26 * f, 0.6)
+	shockRing(c, y + 0.05, Color3.fromRGB(255, 220, 140), 16 * f, 0.4)
+	if m.Dust then
+		m.Dust:Emit(40)
+	end
+	flyChips(c + Vector3.new(0, 0.6, 0), y, 14, { Color3.fromRGB(60, 46, 42), Color3.fromRGB(90, 70, 60), Color3.fromRGB(255, 90, 20) }, false, 0.55 * f, NumberRange.new(14, 22), 1.4, 2.6 * f)
+	local flash = Instance.new("PointLight")
+	flash.Color = Color3.fromRGB(255, 120, 40)
+	flash.Range = 24
+	flash.Brightness = 6
+	flash.Shadows = false
+	flash.Parent = pool
+	TweenService:Create(flash, TweenInfo.new(1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Brightness = 0 }):Play()
+	shakeNear(c, 1.3, 0.55)
+	task.delay(2.2, function()
+		for _, p in parts do
+			TweenService:Create(p, TweenInfo.new(1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Transparency = 1 }):Play()
+		end
+	end)
+	task.delay(3.6, function()
+		for _, p in parts do
+			p:Destroy()
+		end
+	end)
+end
+
+-- v2 lands its jackpot jump: golden shockwaves, a splash of coins, stars, a little shake
+local function goldenImpact(m: EvoMachine)
+	local c = (m.Model.PrimaryPart :: BasePart).Position
+	local f = m.Growth
+	shockRing(c, c.Y, GOLD, 22 * f, 0.55)
+	shockRing(c, c.Y + 0.05, WHITE, 15 * f, 0.4)
+	flyChips(c + Vector3.new(0, 1.2 * f, 0), c.Y, 18, { GOLD, GOLD, WHITE }, true, f, NumberRange.new(13, 21), 1.5, 1.8 * f)
+	if m.Stars then
+		m.Stars:Emit(16)
+	end
+	shakeNear(c, 0.7, 0.4)
+end
+
+-- the upgraded BURN machine (Blaze) lands its jackpot jump: fiery shockwaves, a splash of coins, dust, stars, a shake
+local function blazeImpact(m: EvoMachine)
+	local c = (m.Model.PrimaryPart :: BasePart).Position
+	local f = m.Growth
+	shockRing(c, c.Y, Color3.fromRGB(255, 120, 25), 24 * f, 0.55)
+	shockRing(c, c.Y + 0.05, Color3.fromRGB(255, 215, 90), 16 * f, 0.4)
+	flyChips(c + Vector3.new(0, 1.2 * f, 0), c.Y, 18, { GOLD, GOLD, Color3.fromRGB(255, 120, 25) }, true, f, NumberRange.new(13, 21), 1.5, 1.8 * f)
+	if m.Dust then
+		m.Dust:Emit(24)
+	end
+	if m.Stars then
+		m.Stars:Emit(16)
+	end
+	shakeNear(c, 0.9, 0.45)
+end
+
+-- the machine's jump node touched the floor again after a jump `peak` high (glTF units)
+local function onLanding(m: EvoMachine, peak: number)
+	local theme = m.Def.Theme
+	if theme == "Infernal" then
+		if peak >= 0.5 and os.clock() - m.LastCrater >= CRATER_EVERY then
+			m.LastCrater = os.clock()
+			craterFx(m)
+		elseif peak >= 0.03 and m.Dust then
+			m.Dust:Emit(math.floor(math.clamp(peak * 40, 3, 16)))
+		end
+	elseif theme == "Gold" and m.Clip == m.Def.Jackpot and peak >= 0.2 then
+		goldenImpact(m)
+	elseif theme == "Blaze" and m.Clip == m.Def.Jackpot then
+		if peak >= 0.5 then
+			blazeImpact(m)
+		elseif peak >= 0.05 and m.Dust then
+			m.Dust:Emit(math.floor(math.clamp(peak * 60, 4, 12)))
+		end
+	end
+end
+
+-- every jackpot: a pillar of light from the machine up to the ceiling, stars at both ends, a flash, a little shake
+local function lightPillar(m: EvoMachine)
+	local root = m.Model.PrimaryPart :: BasePart
+	local base = root.Position
+	local f = m.Growth
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { fxFolder, workspace:FindFirstChild("Casino") and workspace.Casino:FindFirstChild("BurnMachines") or fxFolder }
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local hit = workspace:Raycast(base + Vector3.new(0, 1, 0), Vector3.new(0, 80, 0), params)
+	local h = if hit then hit.Position.Y - base.Y else CEILING_FALLBACK
+	local cols = if m.Def.Theme == "Gold" then { GOLD, WHITE } else { Color3.fromRGB(255, 110, 25), Color3.fromRGB(255, 215, 130) }
+	local cf = CFrame.new(base.X, base.Y + h / 2, base.Z) * CFrame.Angles(0, 0, math.rad(90))
+	local outer = fxPart("PillarGlow", Vector3.new(h, 0.5, 0.5), cf, cols[1], 0.55, Enum.PartType.Cylinder)
+	local core = fxPart("PillarCore", Vector3.new(h, 0.3, 0.3), cf, cols[2], 0.05, Enum.PartType.Cylinder)
+	TweenService:Create(outer, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = Vector3.new(h, 6 * f, 6 * f) }):Play()
+	TweenService:Create(core, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = Vector3.new(h, 2.4 * f, 2.4 * f) }):Play()
+	task.delay(0.25, function()
+		TweenService:Create(outer, TweenInfo.new(1.1, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Size = Vector3.new(h, 8 * f, 8 * f), Transparency = 1 }):Play()
+		TweenService:Create(core, TweenInfo.new(1.1, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Size = Vector3.new(h, 0.2, 0.2), Transparency = 1 }):Play()
+	end)
+	local light = Instance.new("PointLight")
+	light.Color = cols[2]
+	light.Range = 40
+	light.Brightness = 5
+	light.Shadows = false
+	light.Parent = core
+	TweenService:Create(light, TweenInfo.new(1.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Brightness = 0 }):Play()
+	for _, yy in { h - 0.5, 0.6 } do
+		local a = Instance.new("Attachment")
+		a.WorldPosition = base + Vector3.new(0, yy, 0)
+		a.Parent = workspace.Terrain
+		local e = emitter(a, {
+			Texture = TEX.star, Color = ColorSequence.new(cols[2], cols[1]), Size = seq(0, 0.7, 1, 0), Lifetime = NumberRange.new(0.6, 1.2),
+			Speed = NumberRange.new(6, 14), SpreadAngle = Vector2.new(180, 180), Drag = 2,
+		})
+		e:Emit(if yy > 1 then 40 else 25)
+		task.delay(1.5, function()
+			a:Destroy()
+		end)
+	end
+	task.delay(1.6, function()
+		outer:Destroy()
+		core:Destroy()
+	end)
+	shakeNear(base, 0.6, 0.45)
+end
+
+-- places a copy of v1's FX round the machine at its current growth
+local function placeFxCopy(m: EvoMachine, c: FxCopy)
+	local d = c.Def
+	local f = m.Growth
+	local lift = V1_AURA_HEIGHT * d.Scale
+	c.Root.CFrame = (m.Model.PrimaryPart :: BasePart).CFrame
+		* CFrame.new(0, (if d.Flip then d.H + lift else d.H - lift) * f, 0)
+		* CFrame.Angles(if d.Flip then math.pi else 0, math.rad(d.Yaw), 0)
+	c.Rig.Scale = c.V1Scale * d.Scale * f
+end
+
 -- v2's own VFX: embers + fire light from the fire grate and smoke out of the crown while burning, coins + stars from
 -- the JACKPOT sign
 local function addV2Fx(m: EvoMachine)
@@ -476,6 +1020,16 @@ local function addV2Fx(m: EvoMachine)
 			Speed = NumberRange.new(4, 10), SpreadAngle = Vector2.new(180, 180), Drag = 2,
 		})
 	end
+	-- sparks where the golden lightning arcs (arcStep) hit the floor
+	local spark = Instance.new("Attachment")
+	spark.Name = "ArcSpark"
+	spark.Parent = model.PrimaryPart
+	m.Spark = spark
+	m.SparkFx = emitter(spark, {
+		Texture = TEX.star, Color = ColorSequence.new(WHITE, GOLD), Size = seq(0, 0.35, 1, 0), Lifetime = NumberRange.new(0.25, 0.5),
+		Speed = NumberRange.new(4, 9), SpreadAngle = Vector2.new(70, 70), EmissionDirection = Enum.NormalId.Top, Drag = 2,
+		Acceleration = Vector3.new(0, -12, 0),
+	})
 end
 
 -- v1's FX meshes (cloned from this machine's v1 Visual), several copies around the evolved machine; added after its
@@ -492,16 +1046,13 @@ local function addV1Fx(m: EvoMachine, p: Player, copies: { FxCopyDef })
 		fxRoot.Anchored, fxRoot.CanCollide, fxRoot.CanQuery, fxRoot.CanTouch = true, false, false, false
 		fxRoot.Transparency = 1
 		fxRoot.Size = Vector3.new(0.2, 0.2, 0.2)
-		local lift = V1_AURA_HEIGHT * c.Scale
-		fxRoot.CFrame = root.CFrame
-			* CFrame.new(0, if c.Flip then c.H + lift else c.H - lift, 0)
-			* CFrame.Angles(if c.Flip then math.pi else 0, math.rad(c.Yaw), 0)
+		fxRoot.CFrame = root.CFrame -- placed for the growth by placeFxCopy below
 		fxRoot.Parent = fxModel
 		local origin = Instance.new("Attachment")
 		origin.Name = "AnimOrigin"
 		origin.Parent = fxRoot
 		fxModel.PrimaryPart = fxRoot
-		fxModel:SetAttribute("AnimScale", p.Rig.Scale * c.Scale)
+		fxModel:SetAttribute("AnimScale", p.BaseScale * c.Scale)
 		for _, d in visual:GetDescendants() do
 			if d:IsA("MeshPart") and hasPrefix(d.Name, c.Groups) then
 				local part = d:Clone()
@@ -517,7 +1068,9 @@ local function addV1Fx(m: EvoMachine, p: Player, copies: { FxCopyDef })
 			for _, part in fxRig.PartList do
 				fxRig.Hidden[part] = true -- clones start invisible; the first Apply shows what the pose shows
 			end
-			table.insert(m.Fx, { Model = fxModel, Rig = fxRig, Pose = Anim.NewPose(), Phase = c.Phase })
+			local copy: FxCopy = { Model = fxModel, Rig = fxRig, Pose = Anim.NewPose(), Phase = c.Phase, Root = fxRoot, Def = c, V1Scale = p.BaseScale }
+			placeFxCopy(m, copy)
+			table.insert(m.Fx, copy)
 		else
 			fxModel:Destroy()
 		end
@@ -530,7 +1083,7 @@ local function addV3Fx(m: EvoMachine)
 	local function point(name: string): Vector3?
 		for _, n in m.A.Nodes do
 			if n.N == name then
-				return Vector3.new(n.T[1], n.T[2], n.T[3]) * m.Base
+				return Vector3.new(n.T[1], n.T[2], n.T[3]) * m.TemplateScale
 			end
 		end
 		return nil
@@ -538,8 +1091,9 @@ local function addV3Fx(m: EvoMachine)
 	local function at(name: string, pos: Vector3): Attachment
 		local a = Instance.new("Attachment")
 		a.Name = name
-		a.Position = pos
+		a.Position = pos * m.Growth
 		a.Parent = root
+		table.insert(m.Points, { A = a, Base = pos }) -- moved when the machine grows
 		return a
 	end
 	local HOT = Color3.fromRGB(255, 225, 140)
@@ -617,6 +1171,36 @@ local function addV3Fx(m: EvoMachine)
 			Acceleration = Vector3.new(0, -24, 0), Drag = 0.5,
 		}))
 	end
+	-- dust kicked up round the base by the hops and the crater
+	m.Dust = emitter(at("DustRing", Vector3.new(0, 0.25, 0)), {
+		Texture = TEX.glow, Color = ColorSequence.new(Color3.fromRGB(125, 105, 95), Color3.fromRGB(80, 70, 66)), LightEmission = 0,
+		Size = seq(0, 0.9, 1, 2.6), Transparency = seq(0, 0.45, 1, 1), Lifetime = NumberRange.new(0.6, 1.2), Speed = NumberRange.new(5, 10),
+		SpreadAngle = Vector2.new(85, 85), EmissionDirection = Enum.NormalId.Top, Drag = 4, Acceleration = Vector3.new(0, 1.5, 0),
+		Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-60, 60),
+	})
+	-- lava cracks on the floor round the base (lavaStep): 11 chains of 3 segments starting just outside the base
+	local rng = Random.new(7)
+	for i = 1, if m.Def.Theme == "Infernal" then 11 else 0 do -- the lava is v3's own
+		local angle = i / 11 * math.pi * 2 + rng:NextNumber(-0.2, 0.2)
+		local pos = Vector2.new(math.cos(angle), math.sin(angle)) * 2.0
+		local dir = angle
+		for k = 1, 3 do
+			dir += rng:NextNumber(-0.6, 0.6)
+			local len = rng:NextNumber(0.9, 1.8)
+			local d = Vector2.new(math.cos(dir), math.sin(dir))
+			local part = Instance.new("Part")
+			part.Name = "LavaCrack"
+			part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch, part.CastShadow = true, false, false, false, false
+			part.Material = Enum.Material.Neon
+			part.Color = if k == 1 then Color3.fromRGB(255, 150, 40) else Color3.fromRGB(255, 70, 15)
+			part.Size = Vector3.new(0.16, 0.05, 0.05)
+			part.Transparency = 1
+			part.CFrame = root.CFrame
+			part.Parent = m.Model
+			table.insert(m.Lava, { Part = part, Start = pos, Dir = d, Len = len, Order = k, Phase = rng:NextNumber(0, 6) })
+			pos += d * len
+		end
+	end
 end
 
 local function buildEvo(p: Player, stage: number): EvoMachine?
@@ -638,18 +1222,29 @@ local function buildEvo(p: Player, stage: number): EvoMachine?
 	end
 	local machine = p.Rig.Model
 	local burning = busy(machine)
+	local templateScale = rig.Scale
+	local size = def.Size or 1
+	rig.Scale = templateScale * growth * size
+	local jumpIdx: number? = nil
+	for i, n in A.Nodes do
+		if n.N == def.JumpNode then
+			jumpIdx = i
+		end
+	end
 	local m: EvoMachine = {
-		Model = model, Rig = rig, A = A, Def = def, Stage = stage, Base = rig.Scale,
+		Model = model, Rig = rig, A = A, Def = def, Stage = stage, Base = rig.Scale, TemplateScale = templateScale, Growth = growth * size, Size = size,
+		Points = {}, JumpIdx = jumpIdx, AirPeak = 0, LastCrater = 0, Lava = {}, LavaGrow = 0, NextArc = 0, Spark = nil,
+		SparkFx = nil, Dust = nil,
 		Clip = if burning then def.Burning else def.Idle, Time = 0, Loop = true, Next = nil,
 		Speed = if burning then burnSpeed(machine, A.Clips[def.Burning].Duration) else 1,
 		Pose = A.NewPose(), From = A.NewPose(), Out = A.NewPose(), Fade = 0,
 		Embers = {}, FireLight = nil, Glow = nil, Coins = nil, Stars = nil, Burst = {}, LastPuff = 0, Busy = burning, PendingJackpot = false,
 		Fx = {}, FxClip = v1FxLoop(machine), FxTime = 0, FxLoop = true,
 	}
-	if stage == 3 then
-		addV3Fx(m)
-	else
+	if def.Theme == "Gold" then
 		addV2Fx(m)
+	else
+		addV3Fx(m) -- fire at the model's Att_* points: v3 and the upgraded BURN machine
 	end
 	addV1Fx(m, p, def.Fx)
 	setBurningFx(m, burning)
@@ -698,10 +1293,86 @@ local function stepEvo(m: EvoMachine, dt: number, machine: Model, visible: boole
 	if visible then
 		A.Apply(m.Rig, m.Out)
 	end
+	-- landings of the jump node: crater / dust (v3), golden impact (v2)
+	local jumpIdx = m.JumpIdx
+	if jumpIdx then
+		local y = m.Out.T[(jumpIdx - 1) * 3 + 2]
+		if y > 0.02 then
+			m.AirPeak = math.max(m.AirPeak, y)
+		elseif m.AirPeak > 0 then
+			local peak = m.AirPeak
+			m.AirPeak = 0
+			if visible then
+				onLanding(m, peak)
+			end
+		end
+	end
+	lavaStep(m, dt, visible)
+	if m.Def.Theme == "Gold" then
+		arcStep(m, visible)
+	end
 	stepFx(m, dt, machine, visible)
 end
 
--- show stage (2 / 3) on this machine for this client, replacing v1 or the previous evolved machine
+-- the BURN MACHINE sign and the cash count (billboards on v1's Body) stay above the machine this client shows: up to
+-- 14 studs tall at Lv 11. Same gaps above the top as v1 at Lv 1 (offsets 9 and 5.6 from the Body centre), never lower.
+local SIGN_ABOVE, LOAD_ABOVE = 4.6, 1.1
+local function placeLabels(p: Player)
+	local body = p.Rig.Model.PrimaryPart
+	if not body then
+		return
+	end
+	local m = p.Evo
+	local height = if m then m.Def.Height * m.Growth else V1_HEIGHT * growth
+	local top = height - (body.Position.Y - p.Rig.Origin.WorldPosition.Y) -- machine top above the Body centre
+	local sign = body:FindFirstChild("Sign")
+	if sign and sign:IsA("BillboardGui") then
+		sign.StudsOffset = Vector3.new(0, math.max(9, top + SIGN_ABOVE), 0)
+	end
+	local load = body:FindFirstChild("Load")
+	if load and load:IsA("BillboardGui") then
+		load.StudsOffsetWorldSpace = Vector3.new(0, math.max(5.6, top + LOAD_ABOVE), 0)
+	end
+end
+
+-- A (user 2026-11-14): the side conveyors (A's DepositFx) stop at the sides of the machine this client shows. Published
+-- as machine attributes on this client: FeedXMinus / FeedXPlus = studs from the machine's axis to its side on world -X /
+-- +X at belt height (FEED_BAND studs above the floor, rest pose: where its intake slot goes); FeedClearMinus / FeedClearPlus
+-- = the same from the floor up to the belt (the belt's box must stop before a wider base); nil for v1, whose slots
+-- DepositFx keeps on its body.
+local FEED_BAND_LO, FEED_BAND_HI = 2.25, 3.88 -- from the belt box top to the intake slot's top: what is above (the BURN
+-- machine's lever at Lv 4) does not push the slot outward
+local function placeFeed(p: Player)
+	local model = p.Rig.Model
+	local m = p.Evo
+	local assets = if m then stageCache[m.Stage] else nil
+	if not (m and assets) then
+		for _, name in { "FeedXMinus", "FeedXPlus", "FeedClearMinus", "FeedClearPlus" } do
+			model:SetAttribute(name, nil)
+		end
+		return
+	end
+	local s = m.Base -- studs per glTF unit
+	local lo, hi = FEED_BAND_LO / s, FEED_BAND_HI / s
+	local pos, neg, posC, negC = 0, 0, 0, 0
+	for _, b in assets.Boxes do
+		if b.Min.Y < hi then
+			posC = math.max(posC, b.Max.X)
+			negC = math.max(negC, -b.Min.X)
+			if b.Max.Y > lo then
+				pos = math.max(pos, b.Max.X)
+				neg = math.max(neg, -b.Min.X)
+			end
+		end
+	end
+	local plusIsPos = p.Rig.Origin.WorldCFrame.RightVector.X > 0 -- the glTF +X side is on world +X
+	model:SetAttribute("FeedClearPlus", (if plusIsPos then posC else negC) * s)
+	model:SetAttribute("FeedClearMinus", (if plusIsPos then negC else posC) * s)
+	model:SetAttribute("FeedXPlus", (if plusIsPos then pos else neg) * s)
+	model:SetAttribute("FeedXMinus", (if plusIsPos then neg else pos) * s)
+end
+
+-- show stage (2 / 3 / 4) on this machine for this client, replacing v1 or the previous evolved machine
 local function evolve(p: Player, stage: number)
 	if p.Evo and p.Evo.Stage == stage then
 		return
@@ -713,6 +1384,39 @@ local function evolve(p: Player, stage: number)
 		end
 		p.Evo = m
 		hideV1(p, true)
+		placeLabels(p)
+		placeFeed(p)
+	end
+end
+
+-- growth (user 2026-11-14): x1 at HOT MACHINES Lv 1 .. x(1 + GROWTH_MAX) at Lv 11
+local function growthFor(level: number): number
+	return 1 + GROWTH_MAX * math.clamp((level - 1) / GROWTH_LEVELS, 0, 1)
+end
+
+-- sizes an evolved machine and everything placed relative to it
+local function setEvoGrowth(m: EvoMachine, f: number)
+	local g = f * m.Size -- the stage's own Size on top of the level growth
+	m.Growth = g
+	m.Base = m.TemplateScale * g
+	m.Rig.Scale = m.Base
+	for _, c in m.Fx do
+		placeFxCopy(m, c)
+	end
+	for _, pt in m.Points do
+		pt.A.Position = pt.Base * g
+	end
+end
+
+local function applyGrowth(f: number)
+	growth = f
+	for _, p in players do
+		p.Rig.Scale = p.BaseScale * f
+		if p.Evo then
+			setEvoGrowth(p.Evo, f)
+		end
+		placeLabels(p)
+		placeFeed(p)
 	end
 end
 
@@ -733,6 +1437,7 @@ local function evoBusyChanged(p: Player, model: Model)
 		m.PendingJackpot = false
 		playEvo(m, m.Def.Jackpot, false, m.Def.End)
 		jackpotFx(m, 1)
+		lightPillar(m)
 		playFx(m, "Jackpot", false)
 		if p.Sfx then
 			p.Sfx.Play("Jackpot")
@@ -805,6 +1510,7 @@ local function attach(model: Model)
 	end
 	local p: Player = {
 		Rig = rig,
+		BaseScale = rig.Scale,
 		Clip = baseLoop(model),
 		Time = 0,
 		Loop = true,
@@ -819,6 +1525,7 @@ local function attach(model: Model)
 		Evo = nil,
 	}
 	players[model] = p
+	rig.Scale = p.BaseScale * growth -- this player's HOT MACHINES size
 	table.insert(p.Conns, model:GetAttributeChangedSignal("Burning"):Connect(function()
 		local burning = model:GetAttribute("Burning") == true
 		if burning and p.Sfx then
@@ -861,6 +1568,7 @@ local function attach(model: Model)
 				else
 					playEvo(m, m.Def.Jackpot, false, m.Def.End)
 					jackpotFx(m, 1)
+					lightPillar(m)
 					playFx(m, "Jackpot", false)
 				end
 			else
@@ -947,7 +1655,7 @@ RunService.RenderStepped:Connect(function(dt)
 		p.Skip = 0
 		local acc = math.min(p.Acc, 0.25) -- never jump more than a quarter second
 		p.Acc = 0
-		local visible = cam == nil or inView(cam, p.Rig.Origin.WorldPosition + Vector3.new(0, 4, 0), VIEW_RADIUS)
+		local visible = cam == nil or inView(cam, p.Rig.Origin.WorldPosition + Vector3.new(0, 4 * growth, 0), VIEW_RADIUS * growth)
 		local m = p.Evo
 		if m then
 			stepEvo(m, acc, model, visible)
@@ -1078,7 +1786,8 @@ local function cutscene(p: Player, stage: number)
 	local cam = workspace.CurrentCamera
 	local origin = p.Rig.Origin.WorldCFrame
 	local floorY = origin.Position.Y
-	local centre = origin.Position + Vector3.new(0, 3.6, 0)
+	local k = growthTarget * math.max(1, def.Height * (def.Size or 1) / V1_HEIGHT) -- frame the bigger machine it grows into
+	local centre = origin.Position + Vector3.new(0, 3.6 * k, 0)
 	local front = -origin.LookVector -- glTF front (+Z) is the AnimOrigin's -LookVector
 	front = Vector3.new(front.X, 0, front.Z)
 	front = if front.Magnitude > 0.1 then front.Unit else Vector3.new(0, 0, -1)
@@ -1086,7 +1795,7 @@ local function cutscene(p: Player, stage: number)
 	local savedType = cam.CameraType
 	local savedRot = cam.CFrame.Rotation
 	cam.CameraType = Enum.CameraType.Scriptable
-	local shot = CFrame.lookAt(centre + front * 13 + Vector3.new(0, 2.2, 0), centre)
+	local shot = CFrame.lookAt(centre + front * 13 * k + Vector3.new(0, 2.2 * k, 0), centre)
 	local fly = TweenService:Create(cam, TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), { CFrame = shot })
 	fly:Play()
 	fly.Completed:Wait()
@@ -1136,6 +1845,7 @@ local function cutscene(p: Player, stage: number)
 	end
 	burst(centre, floorY, theme)
 	hl:Destroy()
+	applyGrowth(growthTarget) -- the new machine comes out at its new size (the old one is replaced)
 	evolve(p, stage)
 	local m = p.Evo
 	if m then
@@ -1214,6 +1924,8 @@ local function onLevel(withCutscene: boolean)
 		return
 	end
 	if not withCutscene then
+		growthTarget = growthFor(burnLevel())
+		applyGrowth(growthTarget)
 		shown = targetStage()
 		for _, p in players do
 			evolve(p, shown)
@@ -1227,7 +1939,8 @@ local function onLevel(withCutscene: boolean)
 			task.wait(0.1)
 		end
 		task.wait(0.25)
-		-- read the level again now: Lv 6 and Lv 11 bought in one Upgrade visit give one shot, straight to v3
+		-- read the level again now: two evolutions bought in one Upgrade visit give one shot, straight to the higher one
+		growthTarget = growthFor(burnLevel())
 		local stage = targetStage()
 		if stage > shown then
 			local target: Player? = nil
@@ -1260,7 +1973,38 @@ end
 localPlayer:GetAttributeChangedSignal("Up_BurnSpeed"):Connect(function()
 	onLevel(true)
 end)
-task.defer(onLevel, false)
+-- joining (or a Studio start) at any level: that size at once, no pop
+task.defer(function()
+	growthTarget = growthFor(burnLevel())
+	applyGrowth(growthTarget)
+	onLevel(false)
+end)
+
+-- growth pop: once the Upgrade window is closed (and no evolution shot is due), the machine grows to the size of the new
+-- level with a little bounce
+local pop: { From: number, To: number, T: number }? = nil
+RunService.RenderStepped:Connect(function(dt)
+	local current = pop
+	if current then
+		current.T += dt / 0.55
+		local t = math.min(current.T, 1)
+		local s = 2.4 -- ease-out-back: overshoots a little, then settles
+		local e = 1 + (s + 1) * (t - 1) ^ 3 + s * (t - 1) ^ 2
+		applyGrowth(current.From + (current.To - current.From) * e)
+		if current.T >= 1 then
+			applyGrowth(current.To)
+			pop = nil
+		end
+		return
+	end
+	if cutscenePending or upgradeWindowOpen() or localPlayer:GetAttribute("InMenu") == true then
+		return
+	end
+	growthTarget = growthFor(burnLevel())
+	if math.abs(growthTarget - growth) > 1e-3 then
+		pop = { From = growth, To = growthTarget, T = 0 }
+	end
+end)
 
 -- Studio only: ReplicatedStorage attribute DevReplayEvolution = true (set on this client) shows the old machine again
 -- and replays the evolution shot, to review it
@@ -1285,6 +2029,8 @@ if RunService:IsStudio() then
 					p.Evo = nil
 				end
 				hideV1(p, false)
+				placeLabels(p)
+				placeFeed(p)
 			end
 		end
 		shown = prev

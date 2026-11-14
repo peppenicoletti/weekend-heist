@@ -43,6 +43,22 @@ type Machine = {
 
 local machines: { [Model]: Machine } = {}
 
+-- Seconds of burning still to go and the speed of the batch burning now, on the model (Agent A, user 2026-11-14): every
+-- client runs the conveyor animation for exactly that long, paced by that speed, so the cash on the belts never goes on
+-- after the burn (and the money) is done.
+local function publishBurn(machine: Machine)
+	local t = 0
+	for _, batch in machine.Queue do
+		t += batch.Remaining / (LoopConfig.BurnRate * batch.Rate)
+	end
+	local head = machine.Queue[1]
+	if head then
+		t = math.max(0, t - machine.BurnCarry / (LoopConfig.BurnRate * head.Rate)) -- the fraction already under way
+	end
+	machine.Model:SetAttribute("BurnTimeLeft", t)
+	machine.Model:SetAttribute("BurnSpeed", if head then head.Rate else 1)
+end
+
 -- what all machines show above them (ItemsLeft), summed for the vault bar, which counts items (Agent A, 2026-11-13)
 local function pushItemsInMachines()
 	local n = 0
@@ -94,6 +110,8 @@ function MachineSystem.Init(casino: Folder)
 			model:SetAttribute("Burning", false) -- read by clients for machine sounds (Agent A)
 		model:SetAttribute("ItemsLeft", 0) -- items still inside, shown above the machine (Agent A)
 			model:SetAttribute("BatchesCompleted", 0) -- read by clients for machine animations (Agent B)
+			model:SetAttribute("BurnTimeLeft", 0) -- read by clients for the conveyor animation (Agent A)
+			model:SetAttribute("BurnSpeed", 1)
 			refreshLabel(machine)
 		end
 	end
@@ -136,6 +154,7 @@ function MachineSystem.DepositInto(player: Player, model: Model, quiet: boolean?
 		machine.QueuedItems += #values
 		machine.Model:SetAttribute("ItemsLeft", itemsLeft(machine))
 		machine.Model:SetAttribute("Burning", true)
+		publishBurn(machine)
 		refreshLabel(machine)
 		pushItemsInMachines()
 	end
@@ -199,6 +218,7 @@ function MachineSystem.Step(dt: number)
 				if batch.Remaining <= 0 then
 					table.remove(machine.Queue, 1)
 					finishBatch(machine, batch)
+					publishBurn(machine) -- the next batch may burn at another speed
 				end
 			end
 			local shown = itemsLeft(machine)
@@ -219,6 +239,7 @@ function MachineSystem.Step(dt: number)
 			if machine.LabelTimer >= 0.2 or machine.Queued <= 0 then
 				machine.LabelTimer = 0
 				refreshLabel(machine)
+				publishBurn(machine) -- 5 times a second; clients count it down in between
 			end
 		end
 	end

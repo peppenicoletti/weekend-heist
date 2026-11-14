@@ -48,7 +48,7 @@ local LoopConfig = {
 	},
 
 	-- Upgrades (user, 2026-11-12). PLACEHOLDER values. Every ladder starts at level 1 = the base (Cost 0).
-	-- Sections of the Upgrade window: General, Tool (the equipped tool's own upgrades) and Bag (BagLevels below).
+	-- Sections of the Upgrade window: General, Tool (the equipped tool's own upgrades) and Bag (Bags below).
 	-- Icon = a name on ReplicatedStorage.UiIcons. Stat = the player attribute the server keeps at the level's Value.
 	Upgrades = {
 		-- [Placeholder] Balance v2 2026-11-12 (user): the Hand is maxed in about 6-8 min solo (sim: ~6.9 min average,
@@ -94,14 +94,22 @@ local LoopConfig = {
 	MachineCapacity = 20_000, -- [Placeholder] max ITEMS queued in one machine (user 2026-11-13: counted in items, a gold bar or a diamond is one item like a bundle; was $2,000). 20,000 = the biggest bag in the game today (the Studio dev bag), so a full bag always goes in at once
 	MoneyPerToken = 1, -- [Placeholder] balance v2 2026-11-12: $1 burned = 1 token; tokens per finished batch = batch / MoneyPerToken (to every player)
 
-	-- Personal bag upgrade ladder. Level 1 is the starting bag.
-	BagLevels = {
-		-- [Placeholder] Capacity is in item SPOTS, not money (bundle 1, gold bar Gold.Spots, diamond Diamond.Spots: all 1 since 2026-11-13).
-		-- User 2026-11-12: this first bag tops out at 30 items; bigger bags come later.
-		{ Capacity = 15, Cost = 0 },
-		{ Capacity = 22, Cost = 20 },
-		{ Capacity = 30, Cost = 50 },
+	-- Bags (user 2026-11-14): 7 bags, bought once and equipped like the tools (shown in the BAG zone later). Each has 3
+	-- capacity levels (base, +40%, +80%) bought in the Upgrade window's Bag tab for the equipped bag; level prices are 0.3x
+	-- and 0.6x the bag's price (the Pocket Pouch keeps its 20 / 50). Capacity is in item SPOTS (every item takes one).
+	-- [Placeholder] Sized for about 25 s of grabbing with the tool the bag goes with (Tool), and priced just above that
+	-- tool. LihFolk "Genre Playbook - Simulators": seconds to fill in a 20-60 s band, walking under a quarter of the cycle
+	-- (vault edge -> dais is about 43 studs, 2.7 s at walk speed 16). The first bag still tops out at 30 (user 2026-11-12).
+	Bags = {
+		{ Id = "PocketPouch", Name = "POCKET POUCH", Cost = 0, Tool = "Hand", Capacity = { 15, 22, 30 }, LevelCost = { 20, 50 } },
+		{ Id = "CashSatchel", Name = "CASH SATCHEL", Cost = 150, Tool = "CroupierPaddle", Capacity = { 125, 175, 225 }, LevelCost = { 45, 90 } },
+		{ Id = "GymDuffel", Name = "GYM DUFFEL", Cost = 450, Tool = "CashBucket", Capacity = { 200, 280, 360 }, LevelCost = { 135, 270 } },
+		{ Id = "HeistBackpack", Name = "HEIST BACKPACK", Cost = 1300, Tool = "BillRake", Capacity = { 320, 450, 575 }, LevelCost = { 390, 780 } },
+		{ Id = "MoneySack", Name = "MONEY SACK", Cost = 3000, Tool = "BandMagnet", Capacity = { 450, 630, 810 }, LevelCost = { 900, 1800 } },
+		{ Id = "ArmoredCase", Name = "ARMORED CASE", Cost = 5500, Tool = "IndustrialVacuum", Capacity = { 800, 1120, 1440 }, LevelCost = { 1650, 3300 } },
+		{ Id = "VaultTrunk", Name = "VAULT TRUNK", Cost = 9000, Tool = "DominoChip", Capacity = { 1400, 1960, 2520 }, LevelCost = { 2700, 5400 } },
 	},
+	DefaultBag = "PocketPouch",
 
 	-- How often (seconds) shared state is pushed to attributes.
 	PublishInterval = 0.1,
