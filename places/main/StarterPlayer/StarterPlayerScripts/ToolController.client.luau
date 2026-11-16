@@ -136,7 +136,7 @@ local function statsOf(who: Player, id: string): { [string]: number }
 		end
 		local v = who:GetAttribute("Up_" .. upgradeId)
 		return if typeof(v) == "number" then v else 1
-	end)
+	end, ToolConfig.CurrentYield()) -- co-op share of every grab, the same as the server's (2026-11-15)
 end
 
 local function owned(): { [string]: boolean }
@@ -153,6 +153,11 @@ end
 -- the main menu, or a cutscene (BurnMachineAnimator's evolution shot): no tool in view, no tool input
 local function inMenu(): boolean
 	return player:GetAttribute("InMenu") == true or player:GetAttribute("InCutscene") == true
+end
+
+-- a weapon is in the hand (WeaponSystem / WeaponController, 2026-11-16): the tool is put away and takes no input
+local function weaponOut(): boolean
+	return player:GetAttribute("WeaponOut") == true
 end
 
 local function alive(): (Vector3?, BasePart?)
@@ -1145,13 +1150,13 @@ local function onToolChanged()
 	streamCredit = 0
 	hideFrom, hideTo = 0, 0
 	rollLabel.Visible = false
-	if currentDef then
+	if currentDef and not weaponOut() then
 		buildView(currentId)
 	else
 		clearView()
 	end
 	refreshSlot()
-	setHoldPose(currentDef ~= nil)
+	setHoldPose(currentDef ~= nil and not weaponOut())
 	if currentDef then
 		showToast(string.format("%d  %s", currentDef.Number, currentDef.Name), GOLD)
 	elseif not inMenu() then
@@ -1255,7 +1260,7 @@ local function localPulse()
 			diceCode = nextDice()
 			local double = (currentStats.Dice or 1) >= 2
 			local pips = if diceCode then (diceCode // 10) + (if double then diceCode % 10 else 0) else (if double then 2 else 1)
-			count = math.max(1, math.floor(pips * (currentStats.PerPip or 1) * (currentStats.Multiplier or 1) + 0.5))
+			count = math.max(1, math.floor(pips * (currentStats.PerPip or 1) * (currentStats.Multiplier or 1) * (currentStats.Yield or 1) + 0.5))
 		end
 		picks, requestId = predict(parts, count, true)
 	end
@@ -1327,7 +1332,7 @@ local function localPulse()
 end
 
 local function press(aim: Vector3)
-	if not currentDef or inMenu() or not alive() then
+	if not currentDef or inMenu() or not alive() or weaponOut() then
 		return
 	end
 	holding = true
@@ -1817,6 +1822,24 @@ player.CharacterAdded:Connect(function(character)
 	character:WaitForChild("Humanoid", 10)
 	release()
 	setHoldPose(currentDef ~= nil)
+end)
+-- the weapon slot: while a weapon is out the tool is put away; it comes back as it was
+player:GetAttributeChangedSignal("WeaponOut"):Connect(function()
+	release()
+	pulseQueued = false
+	if weaponOut() then
+		clearView()
+		setHoldPose(false)
+	elseif currentDef then
+		buildView(currentDef.Id)
+		setHoldPose(true)
+	end
+end)
+-- a player joined or left: the co-op share of every grab changed (ToolSystem publishes it), so does what we predict
+ReplicatedStorage:GetAttributeChangedSignal("CoopYield"):Connect(function()
+	if currentDef then
+		currentStats = statsOf(player, currentDef.Id)
+	end
 end)
 player:GetAttributeChangedSignal("InMenu"):Connect(function()
 	toastGui.Enabled = not inMenu()

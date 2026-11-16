@@ -496,14 +496,19 @@ local function v1FxLoop(model: Model): string
 	return if busy(model) then "BurningLoop" else "Idle"
 end
 
--- the Burning clip (len s: v2 10, v3 6.6) is stretched to the burn that just started: about 4 items a second go in
--- (the furnace's items or the conveyor's, whichever lasts longer)
+-- the Burning clip (len s) is stretched to the burn: BurnTimeLeft (server) is how long the furnace still burns, and the
+-- conveyor lasts exactly as long (since 2026-11-15 that time grows with the items deposited, MachineSystem.batchSeconds).
+-- Without it (older server), about 4 items a second.
 local function burnSpeed(machine: Model, len: number): number
-	local left = machine:GetAttribute("ItemsLeft")
-	local feed = machine:GetAttribute("FeedLeft")
-	local items = math.max(if typeof(left) == "number" then left else 12, if typeof(feed) == "number" then feed else 0)
-	local estimate = math.max(3, items / 4)
-	return math.clamp(len / estimate, 0.8, 2.5)
+	local t = machine:GetAttribute("BurnTimeLeft")
+	local estimate: number
+	if typeof(t) == "number" and t > 0.2 then
+		estimate = t
+	else
+		local left = machine:GetAttribute("ItemsLeft")
+		estimate = math.max(3, (if typeof(left) == "number" then left else 12) / 4)
+	end
+	return math.clamp(len / math.max(1, estimate), 0.8, 2.5)
 end
 
 local function playEvo(m: EvoMachine, clip: string, loop: boolean, nextClip: string?)

@@ -1,0 +1,2 @@
+-- Agent B, 2026-11-16 (world events): empty on purpose. A script named Health here replaces Roblox's default health
+-- regeneration; LifeSystem regenerates health only after a while without enemy hits (EventConfig.Player).

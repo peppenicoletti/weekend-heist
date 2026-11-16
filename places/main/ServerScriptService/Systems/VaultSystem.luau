@@ -214,6 +214,9 @@ local function refresh(id: number)
 	if visible and not part then
 		local newPart = (if slotDiamond[id] then diamondTemplate elseif slotGold[id] then goldTemplate else template):Clone()
 		newPart.Name = if slotDiamond[id] then "Diamond" elseif slotGold[id] then "GoldBar" else "Bundle"
+		-- (Agent B, 2026-11-16, perf, record B-2026-11-16-world-events) no shadow: the vault is under the roof and far from
+		-- the furnace's shadow light, so it never showed, while the shadow pass drew ~180k triangles a frame
+		newPart.CastShadow = false
 		newPart.CFrame = slotCFrame[id]
 		newPart:SetAttribute("Slot", id)
 		local grabbable = isGrabbable(id)
@@ -702,16 +705,8 @@ function VaultSystem.Init(casino: Folder): (number, number)
 	goldTemplate = assets:WaitForChild("GoldBar") :: BasePart
 	diamondTemplate = assets:WaitForChild("Diamond") :: BasePart
 
-	if LoopConfig.MachineCapacity % VALUE ~= 0 then
-		warn("[VaultSystem] MachineCapacity should be a multiple of BundleValue")
-	end
-	for _, bag in LoopConfig.Bags do
-		for _, capacity in bag.Capacity do
-			if capacity % VALUE ~= 0 then
-				warn("[VaultSystem] bag capacities should be multiples of BundleValue")
-			end
-		end
-	end
+	-- (Agent A, 2026-11-15) no check that capacities are multiples of BundleValue any more: bags and machines count items,
+	-- one spot per item, so any BundleValue works (it is $2 since 2026-11-15)
 
 	local folder = Instance.new("Folder")
 	folder.Name = "Mountain"
@@ -810,6 +805,10 @@ function VaultSystem.Grab(player: Player, slotId: unknown, extra: unknown?): ({ 
 	end
 	-- the Hand grabs only while it is the equipped tool (Agent B, 2026-11-12: tools 2-9 collect through ToolSystem)
 	if LoopState.GetTool(player) ~= LoopConfig.Upgrades.DefaultTool then
+		return nil
+	end
+	-- nor while a weapon is out (Agent B, 2026-11-16: WeaponSystem sets WeaponOut; the tool is put away meanwhile)
+	if player:GetAttribute("WeaponOut") == true then
 		return nil
 	end
 	if typeof(slotId) ~= "number" or slotId ~= slotId or slotId % 1 ~= 0 or slotId < 1 or slotId > slotCount then

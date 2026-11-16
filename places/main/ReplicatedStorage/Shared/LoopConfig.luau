@@ -2,13 +2,14 @@
 -- Core loop tuning for the grey-box prototype.
 -- PLACEHOLDER VALUES: every number here is provisional and must be agreed with the user
 -- (see vault note "Weekend Heist - Core Loop").
--- Constraint: every bag Capacity must be a multiple of BundleValue (MachineCapacity is counted in items).
+-- Bag capacities and MachineCapacity are counted in items (every item takes one spot), so they need not match BundleValue.
 
 local LoopConfig = {
 	-- Each money bundle in the vault mountain is worth this much.
 	-- Total money = the values of all the mountain's slots: TotalBundles slots worth BundleValue each, except the gold and
-	-- diamond shares (Gold.Value, Diamond.Value). With 30,952 slots that is about $58,500.
-	BundleValue = 1, -- $1 per banknote bundle (user, 2026-11-11)
+	-- diamond shares (Gold.Value, Diamond.Value). With 30,952 slots (29,094 bundles, 1,548 gold bars, 310 diamonds) that is
+	-- $87,618 (it was $58,524 with $1 bundles).
+	BundleValue = 2, -- $2 per banknote bundle (user 2026-11-15: doubled so the mountain holds about 80-90k; was $1)
 
 	-- The vault money mountain (studs). Built at runtime from ReplicatedStorage.Assets.MoneyBundle.
 	-- Shape: a soft bell, height(r) = Height * exp(-(r / Spread)^2), cut at Radius. Spread is solved at
@@ -55,13 +56,23 @@ local LoopConfig = {
 		-- ~5.3 min skilled, ~8.8 min new player). General upgrades scale steeply and are maxed only past half the
 		-- vault (Token Bonus ~63%, Hot Machines ~54% burned); Speedy Feet is the cheaper one (~20%).
 		-- Tools: weekend-heist/tools/balance (econ_sim.py, general_ladders.py).
+		-- Balance 2026-11-15 (Agent B, user "the whole game lasts about 1.5 hours", record B-2026-11-15-balance-90min):
+		-- only the Costs below changed. Speedy Feet ~x1.08, Token Bonus x0.3, Hot Machines x0.6 (sim solo: Hot Machines
+		-- Lv 6 ~40 min, Lv 11 ~80 min). Old costs: Speedy Feet 60..1300, Token Bonus 170..6550, Hot Machines 160..6150.
+		-- General v3 2026-11-15 (user, Agent A, record A-2026-11-15-general-upgrades-balance; model
+		-- weekend-heist/tools/balance/general_ladders_v3.py). Prices go in steps: two close prices (+20-33%), then a jump
+		-- (x1.7-2.25), repeated, so General upgrades never feel as cheap as a tool's and are maxed only late. Speedy Feet:
+		-- fewer, bigger steps (+2) and gentler prices; Token Bonus up to x3 in 8 steps of +0.25; Hot Machines: costs only.
+		-- Model (% of the vault burned, $2 bundles): Speedy Feet maxed ~25%, Token Bonus ~62%, Hot Machines ~88%; by the end
+		-- every tool, bag and weapon is bought and the last tool and bag are maxed. B's General costs before this:
+		-- Speedy Feet 65..1400 (16->24 in 8), Token Bonus 50..1950 (x1->x2 in 10), Hot Machines 100..3700.
 		General = {
 			{ Id = "WalkSpeed", Name = "SPEEDY FEET", Desc = "Walk faster between vault and machines", Icon = "shoe", Stat = "WalkSpeed", Format = "%d",
-				Levels = { { Value = 16, Cost = 0 }, { Value = 17, Cost = 60 }, { Value = 18, Cost = 95 }, { Value = 19, Cost = 145 }, { Value = 20, Cost = 220 }, { Value = 21, Cost = 350 }, { Value = 22, Cost = 540 }, { Value = 23, Cost = 830 }, { Value = 24, Cost = 1300 } } },
+				Levels = { { Value = 16, Cost = 0 }, { Value = 18, Cost = 300 }, { Value = 20, Cost = 400 }, { Value = 22, Cost = 800 }, { Value = 24, Cost = 1000 }, { Value = 26, Cost = 2000 } } },
 			{ Id = "TokenBonus", Name = "TOKEN BONUS", Desc = "More tokens from every machine payout", Icon = "tokenBonus", Stat = "TokenBonus", Format = "x%.2f",
-				Levels = { { Value = 1, Cost = 0 }, { Value = 1.1, Cost = 170 }, { Value = 1.2, Cost = 260 }, { Value = 1.3, Cost = 380 }, { Value = 1.4, Cost = 570 }, { Value = 1.5, Cost = 860 }, { Value = 1.6, Cost = 1300 }, { Value = 1.7, Cost = 1950 }, { Value = 1.8, Cost = 2900 }, { Value = 1.9, Cost = 4350 }, { Value = 2, Cost = 6550 } } },
+				Levels = { { Value = 1, Cost = 0 }, { Value = 1.25, Cost = 400 }, { Value = 1.5, Cost = 500 }, { Value = 1.75, Cost = 1000 }, { Value = 2, Cost = 1250 }, { Value = 2.25, Cost = 2400 }, { Value = 2.5, Cost = 3000 }, { Value = 2.75, Cost = 5000 }, { Value = 3, Cost = 6200 } } },
 			{ Id = "BurnSpeed", Name = "HOT MACHINES", Desc = "Money you deposit burns faster", Icon = "fire", Stat = "BurnSpeed", Format = "x%.2f",
-				Levels = { { Value = 1, Cost = 0 }, { Value = 1.2, Cost = 160 }, { Value = 1.4, Cost = 240 }, { Value = 1.6, Cost = 360 }, { Value = 1.8, Cost = 540 }, { Value = 2, Cost = 810 }, { Value = 2.2, Cost = 1200 }, { Value = 2.4, Cost = 1800 }, { Value = 2.6, Cost = 2750 }, { Value = 2.8, Cost = 4100 }, { Value = 3, Cost = 6150 } } },
+				Levels = { { Value = 1, Cost = 0 }, { Value = 1.2, Cost = 500 }, { Value = 1.4, Cost = 600 }, { Value = 1.6, Cost = 1100 }, { Value = 1.8, Cost = 1300 }, { Value = 2, Cost = 2400 }, { Value = 2.2, Cost = 2900 }, { Value = 2.4, Cost = 5000 }, { Value = 2.6, Cost = 6000 }, { Value = 2.8, Cost = 10500 }, { Value = 3, Cost = 12500 } } },
 		},
 		-- Tools: the Hand is the starter tool. It starts slow (1.25 s, 8 studs, 1 bundle) and its upgrades
 		-- multiply the grab rate by 5 (0.8 -> 4 bundles/s), so the jump is felt, but it stays an early-game tool.
@@ -100,14 +111,17 @@ local LoopConfig = {
 	-- [Placeholder] Sized for about 25 s of grabbing with the tool the bag goes with (Tool), and priced just above that
 	-- tool. LihFolk "Genre Playbook - Simulators": seconds to fill in a 20-60 s band, walking under a quarter of the cycle
 	-- (vault edge -> dais is about 43 studs, 2.7 s at walk speed 16). The first bag still tops out at 30 (user 2026-11-12).
+	-- Balance 2026-11-15 (Agent B, record B-2026-11-15-balance-90min): only Cost / LevelCost changed, capacities as before.
+	-- Old: Cost 0 / 150 / 450 / 1300 / 3000 / 5500 / 9000; LevelCost 20,50 / 45,90 / 135,270 / 390,780 / 900,1800 /
+	-- 1650,3300 / 2700,5400.
 	Bags = {
-		{ Id = "PocketPouch", Name = "POCKET POUCH", Cost = 0, Tool = "Hand", Capacity = { 15, 22, 30 }, LevelCost = { 20, 50 } },
-		{ Id = "CashSatchel", Name = "CASH SATCHEL", Cost = 150, Tool = "CroupierPaddle", Capacity = { 125, 175, 225 }, LevelCost = { 45, 90 } },
-		{ Id = "GymDuffel", Name = "GYM DUFFEL", Cost = 450, Tool = "CashBucket", Capacity = { 200, 280, 360 }, LevelCost = { 135, 270 } },
-		{ Id = "HeistBackpack", Name = "HEIST BACKPACK", Cost = 1300, Tool = "BillRake", Capacity = { 320, 450, 575 }, LevelCost = { 390, 780 } },
-		{ Id = "MoneySack", Name = "MONEY SACK", Cost = 3000, Tool = "BandMagnet", Capacity = { 450, 630, 810 }, LevelCost = { 900, 1800 } },
+		{ Id = "PocketPouch", Name = "POCKET POUCH", Cost = 0, Tool = "Hand", Capacity = { 15, 22, 30 }, LevelCost = { 45, 115 } },
+		{ Id = "CashSatchel", Name = "CASH SATCHEL", Cost = 300, Tool = "CroupierPaddle", Capacity = { 125, 175, 225 }, LevelCost = { 90, 175 } },
+		{ Id = "GymDuffel", Name = "GYM DUFFEL", Cost = 750, Tool = "CashBucket", Capacity = { 200, 280, 360 }, LevelCost = { 220, 450 } },
+		{ Id = "HeistBackpack", Name = "HEIST BACKPACK", Cost = 1800, Tool = "BillRake", Capacity = { 320, 450, 575 }, LevelCost = { 550, 1100 } },
+		{ Id = "MoneySack", Name = "MONEY SACK", Cost = 3500, Tool = "BandMagnet", Capacity = { 450, 630, 810 }, LevelCost = { 1050, 2100 } },
 		{ Id = "ArmoredCase", Name = "ARMORED CASE", Cost = 5500, Tool = "IndustrialVacuum", Capacity = { 800, 1120, 1440 }, LevelCost = { 1650, 3300 } },
-		{ Id = "VaultTrunk", Name = "VAULT TRUNK", Cost = 9000, Tool = "DominoChip", Capacity = { 1400, 1960, 2520 }, LevelCost = { 2700, 5400 } },
+		{ Id = "VaultTrunk", Name = "VAULT TRUNK", Cost = 7500, Tool = "DominoChip", Capacity = { 1400, 1960, 2520 }, LevelCost = { 2250, 4500 } },
 	},
 	DefaultBag = "PocketPouch",
 

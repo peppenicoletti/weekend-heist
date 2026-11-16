@@ -205,6 +205,10 @@ local function tryGrab(screenPoint: Vector2)
 	if typeof(equipped) == "string" and equipped ~= LoopConfig.Upgrades.DefaultTool then
 		return
 	end
+	-- a weapon is out (Agent B's WeaponController, 2026-11-16): the click is an attack, not a grab
+	if player:GetAttribute("WeaponOut") == true then
+		return
+	end
 	local now = os.clock()
 	if now - lastSend < stat("GrabCooldown", LoopConfig.GrabCooldown) then
 		return

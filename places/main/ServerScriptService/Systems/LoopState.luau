@@ -6,6 +6,8 @@
 -- Shared state is mirrored to attributes on ReplicatedStorage.LoopState (created at runtime);
 -- player state is mirrored to player attributes BagMoney, BagLevel, BagCapacity, Tokens; bags (user 2026-11-14): BagId (the
 -- equipped bag), BagsOwned ("Id:level,..." in ladder order) and BagLevel (the equipped bag's level).
+-- World events (Agent B, 2026-11-16): loose loot (stolen by guards / dropped on the floor) counts as Carried; see
+-- StealFromBag, LootToBag, LootToVault and AddCurrency near the end.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -66,8 +68,14 @@ local noticeCounter = 0
 
 local completedListeners: { () -> () } = {}
 
+-- Loose loot (Agent B, 2026-11-16, world events, record B-2026-11-16-world-events): money out of every bag but not back in
+-- the vault yet: carried by a guard after a theft, or lying on the floor (a KO'd guard's sack, the bag of a player who is
+-- out of the game). It counts as Carried, so Vault + Carried + InMachines + Burned == Total still holds.
+local looseMoney = 0
+local looseItems: { [string]: number } = { Cash = 0, Gold = 0, Diamond = 0 }
+
 local function carried(): number
-	local sum = 0
+	local sum = looseMoney
 	for _, data in playerData do
 		sum += data.Bag
 	end
@@ -76,6 +84,9 @@ end
 
 local function carriedItems(): number
 	local sum = 0
+	for _, n in looseItems do
+		sum += n
+	end
 	for _, data in playerData do
 		for _, n in data.Items do
 			sum += n
@@ -555,6 +566,121 @@ function LoopState.BuyOrEquipBag(player: Player, id: string)
 	data.BagId = id
 	publishPlayer(player, data)
 	LoopState.Notify(player, def.Name .. " equipped")
+end
+
+-- ===== World events (Agent B, 2026-11-16, record B-2026-11-16-world-events): loose loot and event rewards =====
+
+-- A player's bag -> loose loot: `share` of its items (1 = everything; at least one item when the bag is not empty), a
+-- share of every kind in proportion (largest remainders, like MoveBagToMachine). Returns the money and items taken.
+function LoopState.StealFromBag(player: Player, share: number): (number, { [string]: number })
+	local data = playerData[player]
+	local taken = { Cash = 0, Gold = 0, Diamond = 0 }
+	if not data or data.Bag <= 0 then
+		return 0, taken
+	end
+	local count = 0
+	for _, n in data.Items do
+		count += n
+	end
+	if count <= 0 then
+		return 0, taken
+	end
+	local want = math.clamp(math.ceil(count * share), 1, count)
+	local rest: { [string]: number } = {}
+	local used = 0
+	for _, kind in ITEM_ORDER do
+		local exact = (data.Items[kind] or 0) * want / count
+		local n = math.floor(exact)
+		taken[kind] = n
+		rest[kind] = exact - n
+		used += n
+	end
+	local byRest = table.clone(ITEM_ORDER)
+	table.sort(byRest, function(a, b)
+		return rest[a] > rest[b]
+	end)
+	for _, kind in byRest do
+		if used >= want then
+			break
+		end
+		if rest[kind] > 0 and (data.Items[kind] or 0) > taken[kind] then
+			taken[kind] += 1
+			used += 1
+		end
+	end
+	local money = 0
+	for kind, n in taken do
+		if n > 0 then
+			data.Items[kind] -= n
+			data.Space -= n * ITEM_SPOTS[kind]
+			money += n * ITEM_VALUE[kind]
+			looseItems[kind] += n
+		end
+	end
+	data.Bag -= money
+	looseMoney += money
+	publishPlayer(player, data)
+	dirty = true
+	return money, taken
+end
+
+-- Loose loot -> a player's bag: as much of `items` (counts by kind) as fits, the most valuable first. Returns the money and
+-- the items moved (the caller keeps the rest on the floor).
+function LoopState.LootToBag(player: Player, items: { [string]: number }): (number, { [string]: number })
+	local data = playerData[player]
+	local moved = { Cash = 0, Gold = 0, Diamond = 0 }
+	if not data then
+		return 0, moved
+	end
+	local free = LoopState.GetBagFree(player)
+	local money = 0
+	for _, kind in ITEM_ORDER do
+		local spots = ITEM_SPOTS[kind] or 1
+		local n = math.min(items[kind] or 0, looseItems[kind] or 0, math.floor(free / spots))
+		if n > 0 then
+			moved[kind] = n
+			free -= n * spots
+			data.Items[kind] = (data.Items[kind] or 0) + n
+			data.Space += n * spots
+			looseItems[kind] -= n
+			money += n * ITEM_VALUE[kind]
+		end
+	end
+	if money > 0 then
+		data.Bag += money
+		looseMoney -= money
+		publishPlayer(player, data)
+		dirty = true
+	end
+	return money, moved
+end
+
+-- Loose loot -> the vault (nobody took it back). Returns the money; the caller puts the same items back on the mountain
+-- with VaultSystem.Restore(money, items).
+function LoopState.LootToVault(items: { [string]: number }): number
+	local money = 0
+	for kind, n in items do
+		local m = math.min(n, looseItems[kind] or 0)
+		if m > 0 then
+			looseItems[kind] -= m
+			money += m * (ITEM_VALUE[kind] or 0)
+		end
+	end
+	looseMoney -= money
+	vault += money
+	dirty = true
+	return money
+end
+
+-- Event rewards (rains, guard KO, juggernaut): flat amounts, no Token Bonus.
+function LoopState.AddCurrency(player: Player, tokens: number, gems: number)
+	local data = playerData[player]
+	if not data then
+		return
+	end
+	data.Tokens += math.max(0, math.floor(tokens))
+	data.Gems += math.max(0, math.floor(gems))
+	publishPlayer(player, data)
 end
 
 -- Short feedback text for one player's HUD (no remotes needed).

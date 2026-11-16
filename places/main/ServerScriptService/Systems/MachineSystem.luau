@@ -2,8 +2,9 @@
 -- Burn machines: the "Deposit" action (bag -> machine queue) and processing.
 -- A machine is a Model with a PrimaryPart under Workspace.Casino.BurnMachines. Its PrimaryPart holds a
 -- ProximityPrompt with attribute Action = "Deposit" and a BillboardGui "Status" with a TextLabel "Label".
--- Every deposit is one batch. Batches burn one at a time at BurnRate money/s (always consumed: no wins,
--- no stake). When a batch finishes, every player in the server receives batch / MoneyPerToken tokens.
+-- Every deposit is one batch. Batches burn one at a time (always consumed: no wins, no stake), each at its own even
+-- money rate so that it lasts batchSeconds (Agent B, user 2026-11-15: more items take longer, but not in proportion).
+-- Tokens are paid every second for what burned (payBurned).
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -12,10 +13,50 @@ local LoopState = require(script.Parent.LoopState)
 
 local MachineSystem = {}
 
-type Batch = { Size: number, Remaining: number, Rate: number, Values: { number }, Into: number, Count: number? } -- Rate: the depositor's BurnSpeed
+type Batch = { Size: number, Remaining: number, Rate: number, Speed: number, Values: { number }, Into: number, Count: number? } -- Rate: the depositor's BurnSpeed (HOT MACHINES x); Speed: money burned per second
 -- Values: the value of every item still unburned in this batch (in burn order); Into: money already burned of Values[1].
 -- The machine publishes how many items are still inside as the model attribute ItemsLeft (shown above it).
 local ITEM_VALUE = { Cash = LoopConfig.BundleValue, Gold = LoopConfig.Gold.Value, Diamond = LoopConfig.Diamond.Value }
+
+-- Burn time (Agent B, user 2026-11-15): a deposit of n items burns in (BURN_BASE + BURN_PER_SQRT x sqrt(n)) seconds,
+-- divided by sqrt(HOT MACHINES x). More items take longer, but not in proportion (1000 items ~42 s at x1, ~24 s at x3,
+-- not minutes); a small bag lasts long enough to see the machine's animations (10 items ~6.5 s at x1, ~3.7 s at x3).
+-- The conveyor (DepositFx) lasts exactly as long, through BurnTimeLeft. Tokens are unchanged, only spread over it.
+local BURN_BASE = 2.5
+local BURN_PER_SQRT = 1.25
+local function batchSeconds(items: number, rate: number): number
+	return (BURN_BASE + BURN_PER_SQRT * math.sqrt(math.max(1, items))) / math.sqrt(math.max(0.1, rate))
+end
+-- Deposits that arrive while the machine burns join one burn (Agent B, user 2026-11-15, co-op balance): if burning
+-- everything still inside as ONE deposit (batchSeconds of all its items, at their mean HOT MACHINES x) is quicker than
+-- one batch after the other, the whole queue is re-timed to that and burns evenly from then on. So several players'
+-- bags take about as long as one big bag (no long wait at the end of a co-op game). A lone deposit burns as before, and
+-- a deposit never slows down what is already burning.
+local function retime(machine: any)
+	if #machine.Queue < 2 then
+		return
+	end
+	local items, money, rated, current = 0, 0, 0, 0
+	for _, b in machine.Queue do
+		local n = (b.Count or #b.Values) * (if b.Size > 0 then b.Remaining / b.Size else 0)
+		items += n
+		money += b.Remaining
+		rated += n * b.Rate
+		current += b.Remaining / b.Speed
+	end
+	if items <= 0 or money <= 0 then
+		return
+	end
+	local merged = batchSeconds(items, rated / items)
+	if merged >= current then
+		return
+	end
+	local speed = math.max(0.01, money / merged)
+	for _, b in machine.Queue do
+		b.Speed = speed
+	end
+end
+
 -- Shown count = each batch's items scaled by the share of its money still unburned (rounded up). It counts down
 -- steadily and never stalls on a gold bar or diamond (user 2026-11-12: the exact per-item count looked stuck).
 local function itemsLeft(machine: any): number
@@ -49,11 +90,11 @@ local machines: { [Model]: Machine } = {}
 local function publishBurn(machine: Machine)
 	local t = 0
 	for _, batch in machine.Queue do
-		t += batch.Remaining / (LoopConfig.BurnRate * batch.Rate)
+		t += batch.Remaining / batch.Speed
 	end
 	local head = machine.Queue[1]
 	if head then
-		t = math.max(0, t - machine.BurnCarry / (LoopConfig.BurnRate * head.Rate)) -- the fraction already under way
+		t = math.max(0, t - machine.BurnCarry / head.Speed) -- the fraction already under way
 	end
 	machine.Model:SetAttribute("BurnTimeLeft", t)
 	machine.Model:SetAttribute("BurnSpeed", if head then head.Rate else 1)
@@ -149,7 +190,10 @@ function MachineSystem.DepositInto(player: Player, model: Model, quiet: boolean?
 			local j = math.random(1, i)
 			values[i], values[j] = values[j], values[i]
 		end
-		table.insert(machine.Queue, { Size = moved, Remaining = moved, Rate = LoopState.GetStat(player, "BurnSpeed", 1), Values = values, Into = 0, Count = #values })
+		local rate = LoopState.GetStat(player, "BurnSpeed", 1)
+		local speed = math.max(0.01, moved / batchSeconds(#values, rate))
+		table.insert(machine.Queue, { Size = moved, Remaining = moved, Rate = rate, Speed = speed, Values = values, Into = 0, Count = #values })
+		retime(machine)
 		machine.Queued += moved
 		machine.QueuedItems += #values
 		machine.Model:SetAttribute("ItemsLeft", itemsLeft(machine))
@@ -190,7 +234,7 @@ function MachineSystem.Step(dt: number)
 	for _, machine in machines do
 		if machine.Queued > 0 then
 			local head = machine.Queue[1]
-			machine.BurnCarry += LoopConfig.BurnRate * (if head then head.Rate else 1) * dt
+			machine.BurnCarry += (if head then head.Speed else LoopConfig.BurnRate) * dt
 			local budget = math.floor(machine.BurnCarry)
 			machine.BurnCarry -= budget
 			while budget > 0 and #machine.Queue > 0 do

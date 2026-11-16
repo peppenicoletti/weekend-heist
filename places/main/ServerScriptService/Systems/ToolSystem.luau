@@ -66,6 +66,7 @@ type State = {
 	WantAt: number, -- when the client last sent stream picks (or pressed)
 	DiceRolls: { number }, -- the next pre-rolled pairs (r1 * 10 + r2), oldest first
 	DiceIndex: number, -- how many pairs this player has used (+1)
+	Hidden: boolean?, -- a weapon is out (WeaponSystem, 2026-11-16): no held tool, no collecting
 }
 
 local ToolSystem = {}
@@ -113,7 +114,8 @@ local function statsFor(player: Player, id: string): { [string]: number }
 	end
 	local dev = if IS_STUDIO then ReplicatedStorage:GetAttribute("DevToolLevel") else nil
 	local levels: { [string]: number } = {}
-	local key = id
+	local yield = ToolConfig.CurrentYield() -- co-op share of every grab (2026-11-15)
+	local key = id .. "|" .. yield
 	for _, up in def.Upgrades do
 		local lv = if typeof(dev) == "number" then math.floor(dev) else LoopState.GetUpgradeLevel(player, up.Id)
 		levels[up.Id] = lv
@@ -123,7 +125,7 @@ local function statsFor(player: Player, id: string): { [string]: number }
 	if not s then
 		s = ToolConfig.StatsFor(id, function(upId)
 			return levels[upId] or 1
-		end)
+		end, yield)
 		statsCache[key] = s
 	end
 	return s
@@ -180,6 +182,9 @@ end
 
 local function attach(player: Player, st: State, id: string)
 	clearHeld(st)
+	if st.Hidden then
+		return
+	end
 	local character = player.Character
 	if not character or id == HAND or not ToolConfig.ById[id] then
 		return
@@ -523,7 +528,7 @@ local function pulse(player: Player, st: State, def: ToolConfig.ToolDef, s: { [s
 			roll2 = code % 10
 			pips += roll2 :: number
 		end
-		count = math.max(1, math.floor(pips * s.PerPip * s.Multiplier + 0.5))
+		count = math.max(1, math.floor(pips * s.PerPip * s.Multiplier * (s.Yield or 1) + 0.5))
 	end
 	local full = bagFull(player, st)
 	-- the shape where the client predicted it (Agent A, 2026-11-13): around its root (moved like its eye) and at its point
@@ -651,7 +656,16 @@ function ToolSystem.Init(grabFxRemote: RemoteEvent, toolFxRemote: RemoteEvent, m
 	end
 end
 
+-- co-op (user 2026-11-15): the share of every tool grab for the players in the server, for the server and every client
+-- (ToolConfig.CurrentYield). Counted after the join / leave has gone through.
+local function publishYield()
+	task.defer(function()
+		ReplicatedStorage:SetAttribute("CoopYield", ToolConfig.CoopYieldFor(#Players:GetPlayers()))
+	end)
+end
+
 function ToolSystem.AddPlayer(player: Player)
+	publishYield()
 	if states[player] then
 		return
 	end
@@ -679,11 +693,27 @@ function ToolSystem.AddPlayer(player: Player)
 end
 
 function ToolSystem.RemovePlayer(player: Player)
+	publishYield()
 	local st = states[player]
 	if st then
 		clearHeld(st)
 	end
 	states[player] = nil
+end
+
+-- The weapon slot (WeaponSystem, user 2026-11-16): while a weapon is out the collection tool is put away (no held
+-- model, no collecting). It comes back as it was when the weapon goes away.
+function ToolSystem.SetHidden(player: Player, hidden: boolean)
+	local st = states[player]
+	if not st or (st.Hidden == true) == hidden then
+		return
+	end
+	st.Hidden = hidden
+	st.Holding = false
+	st.Pending = false
+	st.Credit = 0
+	setStreaming(player, st, false)
+	attach(player, st, LoopState.GetTool(player))
 end
 
 -- which: a tool number (1 = Hand, 2-9) or a tool id. Returns true if equipped.
@@ -784,6 +814,13 @@ function ToolSystem.Input(player: Player, action: unknown, aim: unknown, eye: un
 	local rid = if typeof(requestId) == "number" and requestId == requestId and requestId % 1 == 0 and math.abs(requestId) < 2 ^ 31
 		then requestId
 		else nil
+	if st.Hidden then
+		-- a weapon is out (WeaponSystem, 2026-11-16): the tool does nothing
+		st.Holding = false
+		st.Pending = false
+		refusePicks(player, rid)
+		return
+	end
 	if st.Events > MAX_EVENTS then
 		refusePicks(player, rid)
 		return
@@ -821,7 +858,7 @@ function ToolSystem.Step(dt: number)
 	for player, st in states do
 		local id = LoopState.GetTool(player)
 		local def = ToolConfig.ById[id]
-		if not def then
+		if not def or st.Hidden then
 			st.Holding = false
 			st.Pending = false
 			setStreaming(player, st, false)

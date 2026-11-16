@@ -38,10 +38,14 @@ type Deck = { Sound: Sound, Fader: NumberValue, Gain: number, Track: number, Sta
 
 local gate = Instance.new("NumberValue") -- 0..1 for the whole music (the menu fades it)
 gate.Value = 1
+-- (Agent B, 2026-11-16, record B-2026-11-16-world-events) the world events duck this playlist under their own music:
+-- LocalPlayer attribute MusicDuck (0..1, none = 1) set by EventController's EventMusic, eased here (down fast, back slowly)
+local duck = Instance.new("NumberValue")
+duck.Value = 1
 local decks: { Deck } = {}
 
 local function apply(deck: Deck)
-	deck.Sound.Volume = MUSIC_VOLUME * deck.Gain * deck.Fader.Value * gate.Value
+	deck.Sound.Volume = MUSIC_VOLUME * deck.Gain * deck.Fader.Value * gate.Value * duck.Value
 end
 
 for i = 1, 2 do
@@ -64,6 +68,24 @@ gate.Changed:Connect(function()
 		apply(deck)
 	end
 end)
+duck.Changed:Connect(function()
+	for _, deck in decks do
+		apply(deck)
+	end
+end)
+local duckTween: Tween? = nil
+local function onDuck()
+	local v = player:GetAttribute("MusicDuck")
+	local target = if typeof(v) == "number" then math.clamp(v, 0, 1) else 1
+	if duckTween then
+		duckTween:Cancel()
+	end
+	local tween = TweenService:Create(duck, TweenInfo.new(if target < duck.Value then 1.0 else 3.0, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Value = target })
+	duckTween = tween
+	tween:Play()
+end
+player:GetAttributeChangedSignal("MusicDuck"):Connect(onDuck)
+onDuck()
 
 -- shuffled order, refilled when used up; the first track of a new round is never the one that just played
 local order: { number } = {}
