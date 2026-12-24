@@ -11,7 +11,7 @@ local TweenService = game:GetService("TweenService")
 
 local MenuSettings = require(script.Parent:WaitForChild("MenuSettings"))
 
-local FONT = Enum.Font.Michroma
+local FONT = Enum.Font.FredokaOne
 local WHITE = Color3.fromRGB(240, 242, 247)
 local GOLD = Color3.fromRGB(255, 205, 90)
 local BTN = Color3.fromRGB(46, 48, 54)
@@ -59,13 +59,16 @@ function MenuPanels.build(menuCF: CFrame, callbacks: Callbacks): Handle
 	local click = Instance.new("Sound")
 	click.SoundId = SND_CLICK
 	click.Volume = 0.5
-	local sfx = SoundService:FindFirstChild("SFX")
+	-- -- (A, 2026-11-29 sound pass) the click sits in the UI group (child of SFX)
+	local okFb, Fb = pcall(function() return require(script.Parent.Parent:WaitForChild("Feedback", 5)) end)
+	local sfx = if okFb and Fb then Fb.groupFor("UI") else SoundService:FindFirstChild("SFX")
 	if sfx and sfx:IsA("SoundGroup") then
 		click.SoundGroup = sfx
 	end
 	click.Parent = SoundService
 	local function playClick()
 		click.TimePosition = 0
+		click.PlaybackSpeed = 0.92 + math.random() * 0.16 -- (Agent A, 2026-11-22: a fresh pitch on every click)
 		click:Play()
 	end
 
@@ -310,6 +313,27 @@ function MenuPanels.build(menuCF: CFrame, callbacks: Callbacks): Handle
 		;(rightTween :: Tween):Play()
 		TweenService:Create(rightUI, info, { GroupTransparency = if show then 0 else 1 }):Play()
 	end
+	-- the empty sections say so (Agent A, 2026-11-22: UPDATE LOG and CREDITS opened blank)
+	local soonLabel: TextLabel? = nil
+	local function comingSoon(): TextLabel
+		local existing = soonLabel
+		if existing and existing.Parent then
+			return existing
+		end
+		local l = Instance.new("TextLabel")
+		l.Name = "ComingSoon"
+		l.BackgroundTransparency = 1
+		l.AnchorPoint = Vector2.new(0.5, 0.5)
+		l.Position = UDim2.fromScale(0.5, 0.55)
+		l.Size = UDim2.fromScale(0.85, 0.16)
+		l.FontFace = header.FontFace
+		l.TextScaled = true
+		l.TextColor3 = GOLD
+		l.Text = "COMING SOON"
+		l.Parent = settingsRows.Parent
+		soonLabel = l
+		return l
+	end
 	setOpen = function(id: string?)
 		openId = id
 		for _, n in navs do
@@ -320,6 +344,7 @@ function MenuPanels.build(menuCF: CFrame, callbacks: Callbacks): Handle
 		if id then
 			header.Text = (sectionTitle :: any)[id] or id
 			settingsRows.Visible = id == "Settings"
+			comingSoon().Visible = id ~= "Settings"
 			slideRight(true)
 		else
 			slideRight(false)

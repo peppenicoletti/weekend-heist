@@ -47,6 +47,9 @@ local shook = false -- this Upgrade's camera shake done
 local vfx: VFX.Controller? = nil -- effects timed on the clips (UpgradeMachineVFX)
 local sfx: MachineSFX.Controller? = nil -- slot-machine sounds timed on the clips (MachineSFX)
 
+-- (A, 2026-11-29 sound pass) the purchaser's UpgradeCount (Player attribute) when the server confirms: the only level the
+-- client knows (the Confirm message carries just the userId); drives the UpgradeWin pitch ladder in MachineSFX
+local confirmLevel: number? = nil
 local function play(name: string, isLoop: boolean)
 	Anim.CopyPose(out, from)
 	fade = CROSSFADE
@@ -56,7 +59,7 @@ local function play(name: string, isLoop: boolean)
 		vfx.Play(name)
 	end
 	if not isLoop and sfx then
-		sfx.Play(name)
+		sfx.Play(name, if name == "Upgrade" then confirmLevel else nil) -- (A, 2026-11-29 sound pass) win ladder
 	end
 end
 
@@ -108,14 +111,17 @@ end)
 
 -- A's server says when: one celebration at a time (it spaces them 2.4 s apart; the clip is 3.2 s)
 task.spawn(function()
-	local remote = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("UpgradeMachine")
+	local remote = ReplicatedStorage:WaitForChild("Remotes", math.huge):WaitForChild("UpgradeMachine")
 	if not remote:IsA("RemoteEvent") then
 		return
 	end
-	remote.OnClientEvent:Connect(function(kind: unknown)
+	remote.OnClientEvent:Connect(function(kind: unknown, userId: unknown)
 		if kind ~= "Confirm" then
 			return
 		end
+		local buyer = if typeof(userId) == "number" then game:GetService("Players"):GetPlayerByUserId(userId) else nil
+		local count = if buyer then buyer:GetAttribute("UpgradeCount") else nil
+		confirmLevel = if typeof(count) == "number" then count else nil
 		if clip == "Upgrade" and time < 2.6 then
 			return
 		end
@@ -130,6 +136,10 @@ local shakeAmp, shakeStart, shakeEnd = 0, 0, 0
 local shakeOffset: CFrame? = nil
 local function shakeNear(at: Vector3, degrees: number, duration: number)
 	if localPlayer:GetAttribute("InCutscene") == true or localPlayer:GetAttribute("InMenu") == true then
+		return
+	end
+	-- (Agent A, 2026-11-22) no camera shake with Reduce effects or the OS reduced motion
+	if localPlayer:GetAttribute("ReduceEffects") == true or game:GetService("GuiService").ReducedMotionEnabled then
 		return
 	end
 	local character = localPlayer.Character

@@ -2,11 +2,16 @@
 -- IntroVault (Agent B): the opening shot, client-only (other players never see it).
 -- Same beats as the user's reference: dark room -> spotlights switch on and sweep -> rumble, glowing cracks and
 -- sparks -> the wall bursts with a white flash -> the camera flies out through the hole and lands on the menu view.
--- Theme: the room is the heist vault (steel walls, cash and gold stacks); the hole opens onto the real casino.
+-- Theme: the room is the heist vault (steel walls, cash and gold stacks); the hole opens onto the real map. Since
+-- 2026-11-30 (B, record B-2026-11-30-two-places; the lobby place has no casino) MainMenu's view is the lobby's, from its
+-- back wall towards the HEIST gate: the room then stands through that wall, outside the lobby.
 -- IntroVault.play(menuCF, onArrive) builds the room right behind the menu camera, plays (~7.5 s) and returns a
 -- handle with Skip(). onArrive runs exactly once (end of the flight, or at once on Skip).
+-- Map parts inside the room are hidden on this client, also those that stream in during the intro (2026-11-17).
 
 local Lighting = game:GetService("Lighting")
+-- (A, 2026-11-26, record A-2026-11-26-looted-yields-light) the place's own light, to put back
+local LightingBase = require(script.Parent.Parent:WaitForChild("LightingBase"))
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
@@ -61,7 +66,7 @@ function IntroVault.play(menuCF: CFrame, onArrive: () -> ()): Handle
 	local wallBase = menuCF.Position - flat * 12
 	local floorY = menuCF.Position.Y - 7
 	local origin = Vector3.new(wallBase.X, floorY, wallBase.Z)
-	-- room frame: -Z (LookVector) points out through the wall towards the casino, the room is on +Z
+	-- room frame: -Z (LookVector) points out through the wall towards the map, the room is on +Z
 	local F = CFrame.lookAt(origin, origin + flat)
 
 	local model = Instance.new("Model")
@@ -225,34 +230,47 @@ function IntroVault.play(menuCF: CFrame, onArrive: () -> ()): Handle
 
 	model.Parent = workspace
 
-	-- the room stands inside the real casino: hide (this client only) every map part that reaches into it, e.g. the
-	-- slot machines of the island underneath; restored when the intro ends
+	-- the room stands inside the real map: hide (this client only) every map part that reaches into it, e.g. the slot
+	-- machines of the casino's island underneath, or the lobby's back wall the room stands through (B, 2026-11-30: big
+	-- walls too now; big floors and ceilings, thin across Y, still stay); restored when the intro ends
 	local hiddenParts: { [BasePart]: number } = {}
-	do
-		local inv = F:Inverse()
-		local minB, maxB = Vector3.new(-W / 2, 0, 0.6), Vector3.new(W / 2, H, D) -- room interior, behind the wall face
-		for _, d in workspace:GetDescendants() do
-			if d:IsA("BasePart") and d ~= workspace.Terrain and not d:IsDescendantOf(model) and d.Transparency < 1 then
-				local s = d.Size
-				if math.max(s.X, s.Y, s.Z) < 60 then -- big shells (floor, ceiling, outer walls) stay
-					local rel = inv * d.CFrame
-					local r, u, l = rel.RightVector, rel.UpVector, rel.LookVector
-					local ext = Vector3.new(
-						math.abs(r.X) * s.X + math.abs(u.X) * s.Y + math.abs(l.X) * s.Z,
-						math.abs(r.Y) * s.X + math.abs(u.Y) * s.Y + math.abs(l.Y) * s.Z,
-						math.abs(r.Z) * s.X + math.abs(u.Z) * s.Y + math.abs(l.Z) * s.Z
-					) / 2
-					local p = rel.Position
-					if p.X + ext.X > minB.X and p.X - ext.X < maxB.X and p.Y + ext.Y > minB.Y and p.Y - ext.Y < maxB.Y
-						and p.Z + ext.Z > minB.Z and p.Z - ext.Z < maxB.Z then
-						hiddenParts[d] = d.LocalTransparencyModifier
-						d.LocalTransparencyModifier = 1
-					end
+	local inv = F:Inverse()
+	-- room interior, behind the wall face, and (B, 2026-11-30) the 2 studs in front of it: the lobby's entrance door and
+	-- banner hang on its back wall right where the camera comes out of the hole
+	local minB, maxB = Vector3.new(-W / 2, 0, -2), Vector3.new(W / 2, H, D)
+	local function hideIfInside(d: Instance)
+		if d:IsA("BasePart") and d ~= workspace.Terrain and d.Parent and not d:IsDescendantOf(model) and not d:IsDescendantOf(camera)
+			and d.Transparency < 1 and hiddenParts[d] == nil then
+			local s = d.Size
+			do
+				local rel = inv * d.CFrame
+				local r, u, l = rel.RightVector, rel.UpVector, rel.LookVector
+				local ext = Vector3.new(
+					math.abs(r.X) * s.X + math.abs(u.X) * s.Y + math.abs(l.X) * s.Z,
+					math.abs(r.Y) * s.X + math.abs(u.Y) * s.Y + math.abs(l.Y) * s.Z,
+					math.abs(r.Z) * s.X + math.abs(u.Z) * s.Y + math.abs(l.Z) * s.Z
+				) / 2
+				local p = rel.Position
+				if p.X + ext.X > minB.X and p.X - ext.X < maxB.X and p.Y + ext.Y > minB.Y and p.Y - ext.Y < maxB.Y
+					and p.Z + ext.Z > minB.Z and p.Z - ext.Z < maxB.Z
+					and (math.max(s.X, s.Y, s.Z) < 60 or ext.Y >= 1) then
+					hiddenParts[d] = d.LocalTransparencyModifier
+					d.LocalTransparencyModifier = 1
 				end
 			end
 		end
 	end
+	for _, d in workspace:GetDescendants() do
+		hideIfInside(d)
+	end
+	-- StreamingEnabled (2026-11-17): parts that stream in while the intro runs are hidden too
+	local streamConn = workspace.DescendantAdded:Connect(function(d)
+		if d:IsA("BasePart") then
+			task.defer(hideIfInside, d)
+		end
+	end)
 	local function restoreHidden()
+		streamConn:Disconnect()
 		for p, was in hiddenParts do
 			if p.Parent then
 				p.LocalTransparencyModifier = was
@@ -262,7 +280,8 @@ function IntroVault.play(menuCF: CFrame, onArrive: () -> ()): Handle
 	end
 
 	-- darkness while inside -----------------------------------------------------------------------------------
-	local saved = { Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient, Exposure = Lighting.ExposureCompensation }
+	-- (A, 2026-11-26) what to put back is the place's own light (LightingBase), not what was on when the intro began
+	local saved = LightingBase.Get()
 	Lighting.Ambient = Color3.fromRGB(18, 20, 28)
 	Lighting.OutdoorAmbient = Color3.fromRGB(18, 20, 28)
 	Lighting.ExposureCompensation = -0.5
@@ -273,14 +292,33 @@ function IntroVault.play(menuCF: CFrame, onArrive: () -> ()): Handle
 	cc.Saturation = -0.25
 	cc.TintColor = Color3.fromRGB(215, 222, 255)
 	cc.Parent = Lighting
+	-- (Agent A, 2026-11-26, record A-2026-11-26-looted-yields-light; user: the light "si accende in ritardo" after skips) a skip
+	-- puts the light back at once (it was a 0.01 s tween), and any restore still running is stopped first
+	local restoreTweens: { Tween } = {}
 	local function restoreLighting(time: number)
+		for _, t in restoreTweens do
+			t:Cancel()
+		end
+		table.clear(restoreTweens)
+		if time <= 0.05 then
+			Lighting.Ambient = saved.Ambient
+			Lighting.OutdoorAmbient = saved.OutdoorAmbient
+			Lighting.ExposureCompensation = saved.Exposure
+			if cc.Parent then
+				cc:Destroy()
+			end
+			return
+		end
 		local info = TweenInfo.new(time)
-		TweenService:Create(Lighting, info, { Ambient = saved.Ambient, OutdoorAmbient = saved.OutdoorAmbient, ExposureCompensation = saved.Exposure }):Play()
+		local lt = TweenService:Create(Lighting, info, { Ambient = saved.Ambient, OutdoorAmbient = saved.OutdoorAmbient, ExposureCompensation = saved.Exposure })
+		table.insert(restoreTweens, lt)
+		lt:Play()
 		if cc.Parent then
 			local t = TweenService:Create(cc, info, { Brightness = 0, Contrast = 0, Saturation = 0, TintColor = Color3.new(1, 1, 1) })
 			t.Completed:Once(function()
 				cc:Destroy()
 			end)
+			table.insert(restoreTweens, t)
 			t:Play()
 		end
 	end
@@ -310,6 +348,54 @@ function IntroVault.play(menuCF: CFrame, onArrive: () -> ()): Handle
 	local arrived = false
 	local skipped = false
 	local clock = 0
+	-- (Agent A, 2026-11-22) a faint "CLICK TO SKIP" (TAP on touch) 1.5 s into the flight, gone when the flight ends
+	task.spawn(function()
+		task.wait(1.5)
+		-- (A, 2026-11-26) the hint only once a skip is allowed (MainMenu: not before ReplicatedFirst's WH_LightReady)
+		while not (skipped or arrived) and game:GetService("ReplicatedFirst"):GetAttribute("WH_LightReady") ~= true do
+			task.wait(0.1)
+		end
+		if skipped or arrived then
+			return
+		end
+		local lp = game:GetService("Players").LocalPlayer
+		local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
+		if not pg then
+			return
+		end
+		local UIS = game:GetService("UserInputService")
+		local TS2 = game:GetService("TweenService")
+		local g = Instance.new("ScreenGui")
+		g.Name = "WH_SkipHint"
+		g.IgnoreGuiInset = true
+		g.ResetOnSpawn = false
+		g.DisplayOrder = 60
+		local l = Instance.new("TextLabel")
+		l.AnchorPoint = Vector2.new(0.5, 1)
+		l.Position = UDim2.new(0.5, 0, 1, -36)
+		l.Size = UDim2.fromOffset(0, 30)
+		l.AutomaticSize = Enum.AutomaticSize.X
+		l.BackgroundTransparency = 1
+		l.FontFace = Font.fromEnum(Enum.Font.FredokaOne)
+		l.TextSize = 22
+		l.TextColor3 = Color3.new(1, 1, 1)
+		l.TextTransparency = 1
+		l.Text = if UIS.TouchEnabled and not UIS.KeyboardEnabled then "TAP TO SKIP" else "CLICK TO SKIP"
+		local st = Instance.new("UIStroke")
+		st.Thickness = 2
+		st.Transparency = 1
+		st.Parent = l
+		l.Parent = g
+		g.Parent = pg
+		TS2:Create(l, TweenInfo.new(0.5), { TextTransparency = 0.3 }):Play()
+		TS2:Create(st, TweenInfo.new(0.5), { Transparency = 0.5 }):Play()
+		while not (skipped or arrived) and g.Parent do
+			task.wait(0.2)
+		end
+		TS2:Create(l, TweenInfo.new(0.3), { TextTransparency = 1 }):Play()
+		TS2:Create(st, TweenInfo.new(0.3), { Transparency = 1 }):Play()
+		game:GetService("Debris"):AddItem(g, 0.35)
+	end)
 	local camTween: Tween? = nil
 
 	local conn: RBXScriptConnection

@@ -1,9 +1,12 @@
 --!strict
 -- BagService (Agent A, 2026-11-14): the BAG zone rack (Workspace.Casino.BagRack), like the TOOLS rack (B's ToolService).
 -- Each pedestal Model has attribute BagId; its ProximityPrompt (attributes Action = "BagRack", BagId; tag BagRackPrompt)
--- buys the bag with tokens or equips it (LoopState.BuyOrEquipBag). Display models (BagModels, tag BagRackDisplay) and
--- plaque texts come from LoopConfig.Bags at server start. The client (StarterPlayerScripts.BagRack) sets the per-player
--- prompt texts and turns the displays. The Upgrade window's Bag tab only levels up the equipped bag.
+-- buys the bag with tokens or equips it (LoopState.BuyOrEquipBag, which keeps the order rule: the bag before must be
+-- owned). History: A (user 2026-11-17) had the prompt open a BAGS window; B (user 2026-11-17: "Sì, anche le borse",
+-- after "togli questo menu ... quando ti avvicini lo prendi e lo equipaggi") put the buy / equip at the pad back.
+-- Display models (BagModels, tag
+-- BagRackDisplay) and plaque texts come from LoopConfig.Bags at server start. The client (StarterPlayerScripts.BagRack)
+-- turns the displays. The Upgrade window's Bag tab only levels up the equipped bag.
 
 local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
@@ -14,7 +17,22 @@ local LoopConfig = require(ReplicatedStorage.Shared.LoopConfig)
 local BagModels = require(ReplicatedStorage.Shared.BagModels)
 local LoopState = require(script.Parent:WaitForChild("Systems"):WaitForChild("LoopState"))
 
-local casino = workspace:WaitForChild("Casino")
+local casino = require(ReplicatedStorage.Shared.MapRoot).Await() -- (B, 2026-12-17, Christmas XU-02) the mounted map (MapBoot)
+
+-- (B, 2026-12-18, record B-2026-12-18-rack-viewer; user: "rimuovere zona bag e i bag stessi") ReleaseFlags.RackV2: no bags.
+-- No display models, prompt texts or buys here (LoopState.BuyOrEquipBag refuses too). A BagRack still in the map (the
+-- Map package removes it) keeps its prompts off, so E never lands on a bag pad. Off (live today): all as before.
+if (require(ReplicatedStorage.Shared.ReleaseFlags) :: any).RackV2 == true then
+	local leftover = casino:FindFirstChild("BagRack")
+	if leftover then
+		for _, d in leftover:GetDescendants() do
+			if d:IsA("ProximityPrompt") then
+				d.Enabled = false
+			end
+		end
+	end
+	return
+end
 
 -- the number on the rack is the order in LoopConfig.Bags
 local entries: { [string]: { Def: any, Number: number } } = {}
@@ -40,6 +58,10 @@ if rack then
 				model.Name = "DisplayModel"
 				-- streams in whole, so the client never turns half a bag
 				model.ModelStreamingMode = Enum.ModelStreamingMode.Atomic
+				-- (Agent A, 2026-11-23, EQUIPMENT redesign) fit the luggage wall's bays: 3 studs, 2.8 on the upper shelf
+				local _, extent = model:GetBoundingBox()
+				local room = if spot.WorldPosition.Y > 7 then 2.8 else 3.0
+				model:ScaleTo(math.min(1.6, room / math.max(extent.X, extent.Y, extent.Z)))
 				-- centred on the display point, the front turned towards the room (three-quarter view)
 				local cf = model:GetBoundingBox()
 				local offset = model:GetPivot():ToObjectSpace(cf)
@@ -67,12 +89,40 @@ if rack then
 	end
 end
 
+
+-- Economy v5 (Agent A, 2026-11-16): the rack's prices follow the crew's price factor (def.Cost, Economy.Track), set at the
+-- first PLAY; the plaques and the default prompt texts are written again then
+local Economy = require(ReplicatedStorage.Shared.Economy)
+Economy.OnPrices(function()
+	local rackFolder = casino:FindFirstChild("BagRack")
+	if not rackFolder then
+		return
+	end
+	local defs: { [string]: any } = {}
+	for _, def in LoopConfig.Bags do
+		defs[def.Id] = def
+	end
+	for _, pad in rackFolder:GetDescendants() do
+		local id = pad:GetAttribute("BagId")
+		local def = if pad:IsA("Model") and typeof(id) == "string" then defs[id] else nil
+		if def then
+			for _, d in pad:GetDescendants() do
+				if d:IsA("ProximityPrompt") and d:GetAttribute("Action") == "BagRack" then
+					d.ActionText = if def.Cost > 0 then string.format("Buy: %s tokens", formatNumber(def.Cost)) else "Equip"
+				elseif d:IsA("TextLabel") and d.Name == "Price" then
+					d.Text = if def.Cost > 0 then formatNumber(def.Cost) .. " TOKENS" else "STARTER"
+				end
+			end
+		end
+	end
+end)
+
+-- the pad's prompt buys or equips its bag (B, user 2026-11-17: back as before, no window). Validated here: our
+-- prompt, a known bag, the player close enough (InteractRange) and not spamming.
 local lastRack: { [Player]: number } = {}
 Players.PlayerRemoving:Connect(function(player)
 	lastRack[player] = nil
 end)
-
--- validated here: our prompt, a known bag, the player close enough (InteractRange) and not spamming
 ProximityPromptService.PromptTriggered:Connect(function(prompt: ProximityPrompt, player: Player)
 	if prompt:GetAttribute("Action") ~= "BagRack" or not prompt.Enabled or not prompt:IsDescendantOf(casino) then
 		return

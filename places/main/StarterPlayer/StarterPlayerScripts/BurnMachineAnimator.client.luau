@@ -43,7 +43,7 @@
 --   v3 makes a crater when it lands from its big jump (magma, rim rocks, cracks, flying rocks, dust; gone in ~3.6 s),
 --   dust on its small hops, lava cracks spreading on the floor while it burns; v2 lands its jackpot jump with golden
 --   shockwaves and a coin splash and throws golden lightning arcs while it burns; both send a light pillar up to the
---   ceiling at every jackpot; craters / impacts / jackpots shake the local camera a little within SHAKE_RANGE.
+--   ceiling at every jackpot; craters / impacts squash the machine and flash a light (no camera shake: A, 2026-12-16).
 -- Upgraded BURN machine (Agent A, user 2026-11-14): A's Blender model (ReplicatedStorage.Assets.BurnMachineUpgrade, clips
 --   in Shared.BurnMachineUpgrade.Data, baked by the repo's assets/props/BurnMachineUpgrade/bake_anim_data.py) is the
 --   second transformation, added without replacing anything: v1, gold v2 (Lv 6), this one (Lv 8, theme Blaze), infernal
@@ -56,7 +56,7 @@
 --   BURN Lv 4-6, gold Lv 7-9, infernal Lv 10-11. Each stage has a Size (x its template, on top of the level growth, VFX
 --   included) so that every evolution is at least 6% taller and 10% bigger (sqrt of height x width) than the level
 --   before, and no narrower: heights 7.96 / 8.28 / 8.60 / 9.18 / 9.51 / 9.84 / 11.86 / 12.24 / 12.62 / 13.40 / 13.80
---   studs at Lv 1..11. The BURN MACHINE sign and the cash count follow the machine's top (placeLabels) and the evolution
+--   studs at Lv 1..11. The BURN HERE sign (B, 2026-12-05: on the machine's front) and the cash count follow the machine (placeLabels) and the evolution
 --   shot frames the bigger machine.
 -- Wider infernal machine + fitted conveyors (Agent A, user 2026-11-14): v3 is widened when its data loads (STAGES Widen:
 --   the structure x1.35 in width, the detail groups keep their proportions; B's data modules untouched), its Size re-tuned
@@ -65,6 +65,8 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+-- random pitch 0.92-1.08 on every play (Agent A, 2026-11-21, user: "never make the same action boring")
+local Feedback = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Feedback"))
 local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
 local TweenService = game:GetService("TweenService")
@@ -79,12 +81,11 @@ local NEAR = 120 -- studs: full rate inside, 1/4 rate up to FAR, paused beyond
 local FAR = 300
 local VIEW_RADIUS = 16 -- studs around the machine (4 studs above its origin) that must be out of view to skip placing it
 local GROWTH_MAX = 0.4 -- extra size at the last HOT MACHINES level (user 2026-11-14: +40%)
-local GROWTH_LEVELS = 10 -- levels over which it grows (Lv 1 -> Lv 11)
+local GROWTH_LEVELS = 6 -- levels over which it grows (Lv 1 -> Lv 7; A 2026-11-25, furnace rework: 7 HOT MACHINES levels, was 10 for Lv 1 -> 11)
 local V1_HEIGHT = 7.96 -- studs: v1's height at growth 1 (measured 2026-11-14, rest pose)
 local FLOOR_FX_MAX = 1 + GROWTH_MAX -- the floor marks (lava cracks, crater) never get bigger than at v3's old Lv 11 size,
 -- so they stay on the dais however big the machine is (A, 2026-11-14)
 local CEILING_FALLBACK = 24 -- light pillar height when no ceiling is found above the machine
-local SHAKE_RANGE = 25 -- studs: the local camera shakes on craters / impacts / jackpots this close to the machine
 local CRATER_EVERY = 3.5 -- seconds: at most one crater in this time (a fast burn jumps more often)
 
 -- true when a sphere (centre, radius) can be on screen: inside the cone that reaches the view's corners
@@ -186,17 +187,18 @@ local V3_KEEP = {
 local STAGES: { [number]: StageDef } = {
 	-- one evolution every 3 levels; Size makes each one start bigger than the level before (see the header). Order (user
 	-- 2026-11-14): A's upgraded BURN machine is the first evolution, B's gold machine the second, the infernal the last
+	-- (A, 2026-11-25, furnace rework: 7 HOT MACHINES levels, user: evolutions at Lv 2 / 4 / 7; were 4 / 7 / 10)
 	[2] = {
-		Level = 4, Template = "BurnMachineUpgrade", Data = "BurnMachineUpgrade", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot",
+		Level = 2, Template = "BurnMachineUpgrade", Data = "BurnMachineUpgrade", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot",
 		Fx = V1_FX_COPIES_BLAZE, Theme = "Blaze", JumpNode = "BurnMachine", Height = 8.2, Size = 1.0,
 	},
 	[3] = {
-		Level = 7, Template = "BurnMachineV2", Data = "BurnMachineV2", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot",
+		Level = 4, Template = "BurnMachineV2", Data = "BurnMachineV2", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot",
 		Fx = V1_FX_COPIES_V2, Theme = "Gold", JumpNode = "Body", Height = 7.19,
 		Size = 1.33, -- narrow: tall enough to be bigger than, and as wide as, the BURN machine at Lv 6
 	},
 	[4] = {
-		Level = 10, Template = "BurnMachineV3", Data = "BurnMachineV3", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot",
+		Level = 7, Template = "BurnMachineV3", Data = "BurnMachineV3", Idle = "Idle", Burning = "Burning", Jackpot = "Jackpot",
 		Start = "Activation", End = "Cooldown", Fx = V1_FX_COPIES_V3, Theme = "Infernal", JumpNode = "BurnMachine", Height = 7.04,
 		Size = 1.4, -- widened (5.4 studs wide at growth 1, was 4.1); bigger than the gold machine at Lv 9
 		Widen = { X = 1.35, Keep = V3_KEEP },
@@ -296,6 +298,7 @@ type EvoMachine = {
 	FxClip: string, -- v1 clip name
 	FxTime: number,
 	FxLoop: boolean,
+	Hidden: boolean?, -- out of view at the last step: no pose sampled (perf audit 2026-11-21)
 }
 
 type Player = {
@@ -313,6 +316,7 @@ type Player = {
 	Conns: { RBXScriptConnection },
 	Sfx: MachineSFX.Controller?, -- slot-machine sounds (MachineSFX), same events as the clips
 	Evo: EvoMachine?, -- the evolved machine (v2 / v3) shown to this player instead of v1
+	Hidden: boolean?, -- out of view at the last step: no pose sampled (perf audit 2026-11-21)
 }
 
 local players: { [Model]: Player } = {}
@@ -390,6 +394,31 @@ local function restBoxes(a: any): { RestBox }
 	return boxes
 end
 
+-- (A, 2026-12-07, record A-2026-12-07-gambling-review; the user approved "Burn senza JACKPOT") the infernal machine's
+-- sign swapped BURN for JACKPOT at the end of a burn. Now BURN stays and does the JACKPOT sign's pop itself, and JACKPOT
+-- never shows (its rest scale is 0). Only this asset's clip tables change (one per GltfNodeAnim.new), not the data.
+local function keepBurnSign(a: any)
+	local burn, jackpot
+	for i, n in a.Nodes do
+		if n.N == "Text_BURN" then
+			burn = i
+		elseif n.N == "Text_JACKPOT" then
+			jackpot = i
+		end
+	end
+	if not burn or not jackpot then
+		return
+	end
+	local pop = a.Clips.Jackpot and a.Clips.Jackpot.Tracks[jackpot]
+	for _, clip in a.Clips do
+		clip.Tracks[jackpot] = nil
+		clip.Tracks[burn] = nil
+	end
+	if pop then
+		a.Clips.Jackpot.Tracks[burn] = pop
+	end
+end
+
 -- a stage's template + clips, loaded once (nil while its assets are missing)
 type StageAssets = { Anim: any, Template: Model, Boxes: { RestBox } }
 local stageCache: { [number]: StageAssets } = {}
@@ -416,6 +445,9 @@ local function stageReady(stage: number): StageAssets?
 	end
 	if def.Widen then
 		widen(a, def.Widen)
+	end
+	if def.Data == "BurnMachineV3" then
+		keepBurnSign(a)
 	end
 	local entry: StageAssets = { Anim = a, Template = template, Boxes = restBoxes(a) }
 	stageCache[stage] = entry
@@ -464,7 +496,7 @@ local function playSound(id: string, volume: number, speed: number, at: Instance
 	local s = Instance.new("Sound")
 	s.SoundId = id
 	s.Volume = volume
-	s.PlaybackSpeed = speed
+	s.PlaybackSpeed = speed * Feedback.pitch()
 	local sfx = SoundService:FindFirstChild("SFX")
 	if sfx and sfx:IsA("SoundGroup") then
 		s.SoundGroup = sfx
@@ -508,7 +540,10 @@ local function burnSpeed(machine: Model, len: number): number
 		local left = machine:GetAttribute("ItemsLeft")
 		estimate = math.max(3, (if typeof(left) == "number" then left else 12) / 4)
 	end
-	return math.clamp(len / math.max(1, estimate), 0.8, 2.5)
+	-- (A, 2026-12-03, record A-2026-12-03-four-adjustments; user: "when upgrading the furnace don't make it go so much
+	-- faster animation matter") the top is 1.4x (was 2.5x): short burns at high HOT MACHINES levels no longer race the
+	-- clip; the burn itself still ends when the server says (the End / Jackpot clip takes over mid-lap). Visual only.
+	return math.clamp(len / math.max(1, estimate), 0.8, 1.4)
 end
 
 local function playEvo(m: EvoMachine, clip: string, loop: boolean, nextClip: string?)
@@ -587,7 +622,7 @@ local function hideV1(p: Player, on: boolean)
 end
 
 ----------------------------------------------------------------------------------------------------
--- Spectacle VFX (user 2026-11-14): craters, lava, lightning, impacts, light pillars, camera shake
+-- Spectacle VFX (user 2026-11-14): craters, lava, lightning, impacts, light pillars, impact thumps (no camera shake since 2026-12-16)
 ----------------------------------------------------------------------------------------------------
 
 local function fxPart(name: string, size: Vector3, cf: CFrame, color: Color3, transparency: number, shape: Enum.PartType?): Part
@@ -662,55 +697,56 @@ local function flyChips(c: Vector3, floorY: number, count: number, colors: { Col
 	end)
 end
 
--- camera shake for the local player near the machine. The offset is taken off again before the camera scripts run, so
--- it never builds up in the camera's own state.
-local shakeAmp, shakeStart, shakeEnd = 0, 0, 0
-local shakeOffset: CFrame? = nil
-local function shakeNear(at: Vector3, degrees: number, duration: number)
-	if localPlayer:GetAttribute("InCutscene") == true or localPlayer:GetAttribute("InMenu") == true then
+-- Impact punch without touching the camera (A, 2026-12-16, readiness fix B3; rule: world animations never take or
+-- jolt the view). The landings used to shake the camera of every player within 25 studs; now the machine itself
+-- squashes and springs back (its AnimScale, from the floor) and a short light flash hits the room. No thump in a
+-- cutscene (the evolution shot keeps its own pop) or with Reduce effects; the flash stays.
+local thumps: { [EvoMachine]: RBXScriptConnection } = {}
+local function thump(m: EvoMachine, depth: number)
+	if Feedback.reduced() or localPlayer:GetAttribute("InCutscene") == true then
 		return
 	end
-	local character = localPlayer.Character
-	local hrp = character and character:FindFirstChild("HumanoidRootPart")
-	if not hrp or not hrp:IsA("BasePart") then
-		return
+	local old = thumps[m]
+	if old then
+		old:Disconnect()
 	end
-	local d = (hrp.Position - at).Magnitude
-	if d > SHAKE_RANGE then
-		return
-	end
-	local a = degrees * (1 - 0.6 * d / SHAKE_RANGE)
-	local now = os.clock()
-	local left = if shakeEnd > now then (shakeEnd - now) / math.max(0.01, shakeEnd - shakeStart) else 0
-	if a >= shakeAmp * left then
-		shakeAmp, shakeStart, shakeEnd = a, now, now + duration
-	end
-end
-RunService:BindToRenderStep("WH_BurnShakeUndo", Enum.RenderPriority.Camera.Value - 1, function()
-	local offset = shakeOffset
-	if offset then
-		shakeOffset = nil
-		local cam = workspace.CurrentCamera
-		if cam.CameraType ~= Enum.CameraType.Scriptable then
-			cam.CFrame = cam.CFrame * offset:Inverse()
+	local start = os.clock()
+	local conn: RBXScriptConnection
+	conn = RunService.RenderStepped:Connect(function()
+		local t = os.clock() - start
+		local alive = m.Model.Parent ~= nil
+		if t >= 0.5 or not alive then
+			conn:Disconnect()
+			if thumps[m] == conn then
+				thumps[m] = nil
+				if alive then
+					m.Rig.Scale = m.Base
+				end
+			end
+			return
 		end
-	end
-end)
-RunService:BindToRenderStep("WH_BurnShake", Enum.RenderPriority.Camera.Value + 1, function()
-	local now = os.clock()
-	if now >= shakeEnd then
-		return
-	end
-	local cam = workspace.CurrentCamera
-	if cam.CameraType == Enum.CameraType.Scriptable then
-		return
-	end
-	local k = (shakeEnd - now) / math.max(0.01, shakeEnd - shakeStart)
-	local a = math.rad(shakeAmp * k * k)
-	local offset = CFrame.Angles((math.random() - 0.5) * 2 * a, (math.random() - 0.5) * 2 * a, 0)
-	shakeOffset = offset
-	cam.CFrame = cam.CFrame * offset
-end)
+		m.Rig.Scale = m.Base * (1 - depth * math.exp(-t * 9) * math.cos(t * 16))
+	end)
+	thumps[m] = conn
+end
+
+-- a short light flash at `at`: bright at once, gone in about half a second
+local function impactFlash(at: Vector3, color: Color3, range: number, brightness: number)
+	local a = Instance.new("Attachment")
+	a.Name = "ImpactFlash"
+	a.WorldPosition = at
+	local light = Instance.new("PointLight")
+	light.Color = color
+	light.Range = range
+	light.Brightness = brightness
+	light.Shadows = false
+	light.Parent = a
+	a.Parent = workspace.Terrain
+	TweenService:Create(light, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Brightness = 0 }):Play()
+	task.delay(0.5, function()
+		a:Destroy()
+	end)
+end
 
 -- a jagged bolt of light from a to b, gone in a blink
 local function lightningArc(a: Vector3, b: Vector3, color: Color3, width: number)
@@ -800,7 +836,7 @@ local function lavaStep(m: EvoMachine, dt: number, visible: boolean)
 	end
 end
 
--- v3 lands from its big jump: a crater (scorch, magma, rim rocks, cracks), shockwave, flying rocks, dust, flash, shake.
+-- v3 lands from its big jump: a crater (scorch, magma, rim rocks, cracks), shockwave, flying rocks, dust, flash, a thump of the machine.
 -- Purely visual and temporary: everything fades and is gone in about 3.6 s.
 local function craterFx(m: EvoMachine)
 	local root = m.Model.PrimaryPart :: BasePart
@@ -848,7 +884,8 @@ local function craterFx(m: EvoMachine)
 	flash.Shadows = false
 	flash.Parent = pool
 	TweenService:Create(flash, TweenInfo.new(1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Brightness = 0 }):Play()
-	shakeNear(c, 1.3, 0.55)
+	thump(m, 0.06)
+	impactFlash(c + Vector3.new(0, 2 * f, 0), Color3.fromRGB(255, 200, 120), 30, 9)
 	task.delay(2.2, function()
 		for _, p in parts do
 			TweenService:Create(p, TweenInfo.new(1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Transparency = 1 }):Play()
@@ -861,7 +898,7 @@ local function craterFx(m: EvoMachine)
 	end)
 end
 
--- v2 lands its jackpot jump: golden shockwaves, a splash of coins, stars, a little shake
+-- v2 lands its jackpot jump: golden shockwaves, a splash of coins, stars, a thump and a gold flash
 local function goldenImpact(m: EvoMachine)
 	local c = (m.Model.PrimaryPart :: BasePart).Position
 	local f = m.Growth
@@ -871,10 +908,11 @@ local function goldenImpact(m: EvoMachine)
 	if m.Stars then
 		m.Stars:Emit(16)
 	end
-	shakeNear(c, 0.7, 0.4)
+	thump(m, 0.04)
+	impactFlash(c + Vector3.new(0, 2 * f, 0), GOLD, 24, 6)
 end
 
--- the upgraded BURN machine (Blaze) lands its jackpot jump: fiery shockwaves, a splash of coins, dust, stars, a shake
+-- the upgraded BURN machine (Blaze) lands its jackpot jump: fiery shockwaves, a splash of coins, dust, stars, a thump and a fire flash
 local function blazeImpact(m: EvoMachine)
 	local c = (m.Model.PrimaryPart :: BasePart).Position
 	local f = m.Growth
@@ -887,7 +925,8 @@ local function blazeImpact(m: EvoMachine)
 	if m.Stars then
 		m.Stars:Emit(16)
 	end
-	shakeNear(c, 0.9, 0.45)
+	thump(m, 0.05)
+	impactFlash(c + Vector3.new(0, 2 * f, 0), Color3.fromRGB(255, 150, 50), 26, 7)
 end
 
 -- the machine's jump node touched the floor again after a jump `peak` high (glTF units)
@@ -911,7 +950,7 @@ local function onLanding(m: EvoMachine, peak: number)
 	end
 end
 
--- every jackpot: a pillar of light from the machine up to the ceiling, stars at both ends, a flash, a little shake
+-- every jackpot: a pillar of light from the machine up to the ceiling, stars at both ends, a flash
 local function lightPillar(m: EvoMachine)
 	local root = m.Model.PrimaryPart :: BasePart
 	local base = root.Position
@@ -955,7 +994,6 @@ local function lightPillar(m: EvoMachine)
 		outer:Destroy()
 		core:Destroy()
 	end)
-	shakeNear(base, 0.6, 0.45)
 end
 
 -- places a copy of v1's FX round the machine at its current growth
@@ -1280,14 +1318,25 @@ local function stepEvo(m: EvoMachine, dt: number, machine: Model, visible: boole
 			clip = A.Clips[m.Clip]
 		end
 	end
-	A.Sample(m.Pose, m.Clip, m.Time)
-	if m.Fade > 0 then
-		m.Fade = math.max(0, m.Fade - dt)
-		local f = 1 - m.Fade / CROSSFADE
-		f = f * f * (3 - 2 * f)
-		A.Blend(m.From, m.Pose, f, m.Out)
+	if visible then
+		if m.Hidden then
+			m.Hidden = false
+			m.Fade = 0 -- back in view: the current clip at once (a crossfade source from before would be stale)
+		end
+		A.Sample(m.Pose, m.Clip, m.Time)
+		if m.Fade > 0 then
+			m.Fade = math.max(0, m.Fade - dt)
+			local f = 1 - m.Fade / CROSSFADE
+			f = f * f * (3 - 2 * f)
+			A.Blend(m.From, m.Pose, f, m.Out)
+		else
+			A.CopyPose(m.Pose, m.Out)
+		end
 	else
-		A.CopyPose(m.Pose, m.Out)
+		-- Out of view (perf audit 2026-11-21, user): the clock, the crossfade, the lights, the lava and the FX copies'
+		-- time move on below; the pose is not sampled (nobody sees it) until the machine is back in view.
+		m.Hidden = true
+		m.Fade = math.max(0, m.Fade - dt)
 	end
 	if m.FireLight and m.FireLight.Enabled then
 		m.FireLight.Brightness = 1.6 + math.noise(os.clock() * 6, 0.3) * 1.2
@@ -1300,7 +1349,9 @@ local function stepEvo(m: EvoMachine, dt: number, machine: Model, visible: boole
 	end
 	-- landings of the jump node: crater / dust (v3), golden impact (v2)
 	local jumpIdx = m.JumpIdx
-	if jumpIdx then
+	if jumpIdx and not visible then
+		m.AirPeak = 0 -- no pose out of view: no landing is pending when it comes back
+	elseif jumpIdx then
 		local y = m.Out.T[(jumpIdx - 1) * 3 + 2]
 		if y > 0.02 then
 			m.AirPeak = math.max(m.AirPeak, y)
@@ -1319,9 +1370,134 @@ local function stepEvo(m: EvoMachine, dt: number, machine: Model, visible: boole
 	stepFx(m, dt, machine, visible)
 end
 
--- the BURN MACHINE sign and the cash count (billboards on v1's Body) stay above the machine this client shows: up to
--- 14 studs tall at Lv 11. Same gaps above the top as v1 at Lv 1 (offsets 9 and 5.6 from the Body centre), never lower.
-local SIGN_ABOVE, LOAD_ABOVE = 4.6, 1.1
+-- the cash count (a billboard on v1's Body) stays above the machine this client shows: up to 14 studs tall at Lv 11.
+-- Same gap above the top as v1 at Lv 1 (offset 5.6 from the Body centre), never lower.
+-- (B, 2026-12-05, record B-2026-12-05-five-item-list; user: "scritta burn here sopra burnmachine", chose "it replaces
+-- BURN MACHINE, lower") the sign reads BURN HERE with a bobbing arrow down. It hangs on Body.SignAt, SIGN_EYE studs
+-- above the floor (just over a first-person eye, so it reads up close too) and SIGN_OUT studs out of the front (the vault
+-- side) of the machine this client shows. Was BURN MACHINE, 4.6 studs above the machine's top (out of view up close).
+local LOAD_ABOVE = 1.1
+local SIGN_EYE, SIGN_OUT = 4.71, 0.7 -- SIGN_EYE: the sign's bottom edge (the arrow's tip; SizeOffset 0, 0.5)
+-- (B, 2026-12-06, user: "il burn here ... troppo enorme quando ti allontani, ... sempre della stessa dimensione fissa")
+-- the sign is sized in studs (Size in scale), so it shrinks with distance like the machine; its art, drawn at
+-- 320x124 px in Sign.Fit, follows the billboard's canvas through Fit's UIScale (strokes and the arrow's bob too).
+-- (B, 2026-12-06, user, then: "da lontano pero risulta troppo piccola, deve essere sempre di dimensione media") from far
+-- away it stops shrinking: its width never drops under SIGN_MIN of the screen height (about half its close-up size). It
+-- grows upward from its bottom edge (the sign's SizeOffset is 0, 0.5), so the arrow keeps pointing at the machine's top.
+-- Hooked when a machine is attached and again from placeLabels (once per sign).
+local SIGN_MIN = 0.33 -- (A, 2026-12-07: was 0.27, with the sign 1.3x)
+-- (A, 2026-12-07, record A-2026-12-07-card-on-top-burn-zone; user: "la freccia che ce adesso un po piu grande e molto
+-- piu in alto") the sign is SIGN_GROW times its art's size, and its arrow's tip SIGN_OVER studs over the machine's top
+-- (over the cash count, which ends about 2.1 studs over it, and the arrow's tip hanging under the sign), never under SIGN_EYE. Was: the tip at SIGN_EYE (4.71).
+-- The arrow itself grows ARROW_GROW more inside the sign (its top 6 px higher; its tip may hang under the sign's edge).
+-- (A, 2026-12-13: the arrow's size and motion are ARROW_* below now.)
+local SIGN_GROW, SIGN_OVER = 1.3, 3.2
+local function fitSign(sign: Instance?)
+	if not (sign and sign:IsA("BillboardGui")) or sign:GetAttribute("Fitted") == true then
+		return
+	end
+	local fit = sign:FindFirstChild("Fit")
+	local fitScale = if fit then fit:FindFirstChildOfClass("UIScale") else nil
+	local w, h = sign.Size.X.Scale * SIGN_GROW, sign.Size.Y.Scale * SIGN_GROW -- the sign's real size, in studs
+	if not fitScale or w <= 0 or h <= 0 then
+		return
+	end
+	sign:SetAttribute("Fitted", true)
+	sign.Size = UDim2.fromScale(w, h)
+	local function refit()
+		if sign.AbsoluteSize.X > 0 then
+			fitScale.Scale = sign.AbsoluteSize.X / 320
+		end
+	end
+	sign:GetPropertyChangedSignal("AbsoluteSize"):Connect(refit)
+	refit()
+	local k = 1
+	local conn: RBXScriptConnection
+	conn = RunService.RenderStepped:Connect(function()
+		if not sign.Parent then
+			conn:Disconnect()
+			return
+		end
+		local cam = workspace.CurrentCamera
+		local at = sign.Adornee
+		local pos = if at and at:IsA("Attachment") then at.WorldPosition elseif at and at:IsA("BasePart") then at.Position else nil
+		if not (cam and pos) then
+			return
+		end
+		local vh = cam.ViewportSize.Y
+		local d = math.max((pos - cam.CFrame.Position).Magnitude, 0.5)
+		local shown = w * vh / (2 * math.tan(math.rad(cam.FieldOfView) / 2) * d) -- its width on screen at its real size
+		local want = math.max(1, SIGN_MIN * vh / shown)
+		if math.abs(want - k) > 0.005 * k then
+			k = want
+			sign.Size = UDim2.fromScale(w * k, h * k)
+		end
+	end)
+end
+
+-- (A, 2026-12-07, record A-2026-12-07-fix-list; user: "la freccia (si deve vedere il testo, la freccia deve essere animata e
+-- verde solo quando lo zaino e pieno) e l area deve essere quella della fornace e non dei soldi"; chose "it disappears")
+-- the BURN HERE sign shows only while this player's bag is full (BagSpace >= BagCapacity), its arrow green and bobbing,
+-- and the Money Burn dais (the feed pad: standing on it burns) glows green with it (see the bag watcher below).
+local FULL_GREEN = Color3.fromRGB(40, 255, 90) -- a clear green (lime read as yellow next to the dais's gold trim)
+local function bagIsFull(): boolean
+	local cap = localPlayer:GetAttribute("BagCapacity")
+	local n = localPlayer:GetAttribute("BagSpace")
+	return typeof(cap) == "number" and typeof(n) == "number" and cap > 0 and n >= cap
+		and localPlayer:GetAttribute("InLobby") ~= true
+		and localPlayer:GetAttribute("BagUnlimited") ~= true -- (A, 2026-12-11) the MAX TOOL's bag has no limit
+end
+
+-- (A, 2026-12-13, record A-2026-12-13-furnace-best-buy; user: "magari aggiungi anche una freccia animata sopra alla
+-- fornace sostituendo quella verde ferma che ce gia") the BURN HERE arrow hits down at the machine: ARROW_SIZE design px
+-- (was 54 x 1.3 = 70), from ARROW_TOP (clear of the text) down ARROW_DROP px and back every ARROW_PERIOD s, falling
+-- faster as it goes, squashed at the hit, a white glow (ArrowGlow, a copy under it) flaring on the hit. Was a 9 px sine
+-- bob (B, 2026-12-05). It moves only while the sign shows; Reduce effects (Feedback.reduced) keeps it still at the top.
+local ARROW_SIZE, ARROW_TOP, ARROW_DROP, ARROW_PERIOD = 88, 52, 30, 0.9
+local function arrowHit(sign: BillboardGui, arrow: ImageLabel)
+	arrow.AnchorPoint = Vector2.new(0.5, 0)
+	arrow.Size = UDim2.fromOffset(ARROW_SIZE, ARROW_SIZE)
+	arrow.Position = UDim2.new(0.5, 0, 0, ARROW_TOP)
+	local glow = arrow:Clone()
+	glow.Name = "ArrowGlow"
+	for _, c in glow:GetChildren() do
+		c:Destroy()
+	end
+	glow.ImageColor3 = Color3.new(1, 1, 1)
+	glow.ZIndex = arrow.ZIndex - 1
+	glow.AnchorPoint = Vector2.new(0.5, 0.5)
+	glow.Parent = arrow.Parent
+	local still = false
+	local conn: RBXScriptConnection
+	conn = RunService.RenderStepped:Connect(function()
+		if not arrow.Parent then
+			conn:Disconnect()
+			glow:Destroy()
+			return
+		end
+		if not sign.Enabled then
+			return
+		end
+		local reduced = Feedback.reduced()
+		if reduced and still then
+			return
+		end
+		still = reduced
+		local d, hit = 0, 0
+		if not reduced then
+			local u = (os.clock() / ARROW_PERIOD) % 1
+			d = if u < 0.5 then (u / 0.5) ^ 2 else (1 - (u - 0.5) / 0.5) ^ 2
+			hit = math.max(0, 1 - math.abs(u - 0.5) / 0.1)
+		end
+		local sx, sy = 1 + 0.22 * hit, 1 - 0.2 * hit
+		arrow.Size = UDim2.fromOffset(ARROW_SIZE * sx, ARROW_SIZE * sy)
+		arrow.Position = UDim2.new(0.5, 0, 0, ARROW_TOP + ARROW_DROP * d + ARROW_SIZE * (1 - sy))
+		glow.Size = UDim2.fromOffset(ARROW_SIZE * sx * 1.3, ARROW_SIZE * sy * 1.3)
+		glow.Position = arrow.Position + UDim2.fromOffset(0, ARROW_SIZE * sy / 2)
+		glow.ImageTransparency = 0.45 - 0.4 * hit
+	end)
+end
+
 local function placeLabels(p: Player)
 	local body = p.Rig.Model.PrimaryPart
 	if not body then
@@ -1331,8 +1507,32 @@ local function placeLabels(p: Player)
 	local height = if m then m.Def.Height * m.Growth else V1_HEIGHT * growth
 	local top = height - (body.Position.Y - p.Rig.Origin.WorldPosition.Y) -- machine top above the Body centre
 	local sign = body:FindFirstChild("Sign")
-	if sign and sign:IsA("BillboardGui") then
-		sign.StudsOffset = Vector3.new(0, math.max(9, top + SIGN_ABOVE), 0)
+	local at = body:FindFirstChild("SignAt")
+	if sign and sign:IsA("BillboardGui") and at and at:IsA("Attachment") then
+		local shown = if m then m.Model else p.Rig.Model
+		local front = -body.CFrame.LookVector -- the side the players come from
+		local out = 1.6
+		local ok, box, size = pcall(function()
+			return shown:GetBoundingBox()
+		end)
+		if ok and box then
+			local extent = math.abs(front:Dot(box.XVector)) * size.X / 2 + math.abs(front:Dot(box.YVector)) * size.Y / 2
+				+ math.abs(front:Dot(box.ZVector)) * size.Z / 2
+			out = math.clamp((box.Position - body.Position):Dot(front) + extent, 1.4, 7)
+		end
+		local flat = body.Position + front * (out + SIGN_OUT)
+		at.WorldPosition = Vector3.new(flat.X, p.Rig.Origin.WorldPosition.Y + math.max(SIGN_EYE, height + SIGN_OVER), flat.Z)
+		sign.Adornee = at
+		fitSign(sign)
+		local arrow = sign:FindFirstChild("Arrow", true)
+		sign.Enabled = bagIsFull() -- (A, 2026-12-07) only with a full bag
+		if arrow and arrow:IsA("ImageLabel") then
+			arrow.ImageColor3 = FULL_GREEN
+		end
+		if arrow and arrow:IsA("ImageLabel") and arrow:GetAttribute("Hit") ~= true then
+			arrow:SetAttribute("Hit", true) -- (A, 2026-12-13) the hitting arrow (was grown 1.3x and bobbing on a tween)
+			arrowHit(sign, arrow)
+		end
 	end
 	local load = body:FindFirstChild("Load")
 	if load and load:IsA("BillboardGui") then
@@ -1530,6 +1730,7 @@ local function attach(model: Model)
 		Evo = nil,
 	}
 	players[model] = p
+	fitSign(if model.PrimaryPart then model.PrimaryPart:FindFirstChild("Sign") else nil)
 	rig.Scale = p.BaseScale * growth -- this player's HOT MACHINES size
 	table.insert(p.Conns, model:GetAttributeChangedSignal("Burning"):Connect(function()
 		local burning = model:GetAttribute("Burning") == true
@@ -1614,6 +1815,17 @@ local function step(p: Player, dt: number, visible: boolean)
 			clip = Anim.Clips[p.Clip]
 		end
 	end
+	if not visible then
+		-- Out of view (perf audit 2026-11-21, user): only the clock and the crossfade move on; the pose is not sampled
+		-- or placed (nobody sees it). Back in view the current clip shows at once (the old crossfade source is stale).
+		p.Fade = math.max(0, p.Fade - dt)
+		p.Hidden = true
+		return
+	end
+	if p.Hidden then
+		p.Hidden = false
+		p.Fade = 0
+	end
 	Anim.Sample(p.Pose, p.Clip, p.Time)
 	if p.Fade > 0 then
 		p.Fade = math.max(0, p.Fade - dt)
@@ -1623,9 +1835,7 @@ local function step(p: Player, dt: number, visible: boolean)
 	else
 		Anim.CopyPose(p.Pose, p.Out)
 	end
-	if visible then
-		Anim.Apply(p.Rig, p.Out)
-	end
+	Anim.Apply(p.Rig, p.Out)
 end
 
 local casino = workspace:WaitForChild("Casino")
@@ -1641,6 +1851,213 @@ folder.ChildAdded:Connect(function(m)
 		attach(m)
 	end
 end)
+
+-- (A, 2026-12-07, fix list) the bag watcher: a full bag shows every machine's BURN HERE sign and lights the feed pad (the
+-- part with attribute FeedMachine, the Money Burn dais), this client only: a green neon border and a faint green floor,
+-- both pulsing; an empty or partly full bag hides both. Was: the sign always on, and B's mint ring on the vault floor (the
+-- grab area; already gone from the place on 2026-12-07). Showing it also runs placeLabels: before, a client that joined
+-- with no growth change never placed the sign (SignAt stayed inside the machine, so up close its text was hidden) and
+-- never started the arrow's bob. A sign that streams in takes the bag's state at once.
+-- (A, 2026-12-07, record A-2026-12-07-card-on-top-burn-zone; user: "l area in cui vengono presi i soldi (burn zone) sia un
+-- po meglio evidenziata cosi il player capisce meglio qual e l area precisa ... l evidenziazione magari piu animata e
+-- meno transparancy") the glow marks the pad's exact footprint (the server's padUnder in Main: the pad's X and Z size,
+-- +0.5): thicker solid edges, a stronger floor, and a light curtain on the four edges (CURTAIN_H studs, a green
+-- gradient fading upward on both faces) with bright bands rising through it. Was: thin edges pulsing to 0.45 and a
+-- floor at 0.7-0.88. Still: no motion under reduced effects (no bands, no pulse).
+do
+	-- (A, 2026-12-07 night, record A-2026-12-07-burn-zone-subtle; user: "ancora troppo evidente, deve essere veramente
+	-- suttle per vedere l'area, ma per il tutorial si puo tenere questa animazione") two looks: "Tutorial" (the strong one
+	-- below, while TutStep > 0) and "Subtle" for everyone else: thin see-through edges and a faint floor breathing slowly,
+	-- no light curtain and no bands
+	local glows: { [string]: { Model: Model, Tweens: { Tween } } } = {}
+	local function inTutorial(): boolean
+		local step = localPlayer:GetAttribute("TutStep")
+		return typeof(step) == "number" and step > 0
+	end
+	local function buildGlow(kind: string): { Model: Model, Tweens: { Tween } }?
+		local tweens: { Tween } = {}
+		local pad: BasePart? = nil
+		for _, d in casino:GetDescendants() do
+			if d:IsA("BasePart") and typeof(d:GetAttribute("FeedMachine")) == "string" then
+				pad = d
+				break
+			end
+		end
+		if not pad then
+			return nil
+		end
+		local model = Instance.new("Model")
+		model.Name = if kind == "Subtle" then "BurnZoneGlowSubtle" else "BurnZoneGlow"
+		local top = pad.CFrame * CFrame.new(0, pad.Size.Y / 2, 0)
+		local function bar(name: string, size: Vector3, at: CFrame, transparency: number): BasePart
+			local b = Instance.new("Part")
+			b.Name = name
+			b.Anchored, b.CanCollide, b.CanQuery, b.CanTouch, b.CastShadow = true, false, false, false, false
+			b.Material = Enum.Material.Neon
+			b.Color = FULL_GREEN
+			b.Size = size
+			b.CFrame = at
+			b.Transparency = transparency
+			b.Parent = model
+			return b
+		end
+		if kind == "Subtle" then
+			local EDGE_T, EDGE_T_LOW, FLOOR_T, FLOOR_T_LOW = 0.55, 0.78, 0.9, 0.96 -- transparency, and the breath's low point
+			local sw, sd, st, sh = pad.Size.X, pad.Size.Z, 0.35, 0.12
+			local thin = {
+				bar("Edge", Vector3.new(sw, sh, st), top * CFrame.new(0, sh / 2, -sd / 2 + st / 2), EDGE_T),
+				bar("Edge", Vector3.new(sw, sh, st), top * CFrame.new(0, sh / 2, sd / 2 - st / 2), EDGE_T),
+				bar("Edge", Vector3.new(st, sh, sd - 2 * st), top * CFrame.new(-sw / 2 + st / 2, sh / 2, 0), EDGE_T),
+				bar("Edge", Vector3.new(st, sh, sd - 2 * st), top * CFrame.new(sw / 2 - st / 2, sh / 2, 0), EDGE_T),
+			}
+			local faint = bar("Floor", Vector3.new(sw - 2 * st, 0.04, sd - 2 * st), top * CFrame.new(0, 0.03, 0), FLOOR_T)
+			if not Feedback.reduced() then
+				local breathe = TweenInfo.new(1.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+				for _, e in thin do
+					table.insert(tweens, TweenService:Create(e, breathe, { Transparency = EDGE_T_LOW }))
+				end
+				table.insert(tweens, TweenService:Create(faint, breathe, { Transparency = FLOOR_T_LOW }))
+			end
+			return { Model = model, Tweens = tweens }
+		end
+		local w, d, t, h = pad.Size.X, pad.Size.Z, 1, 0.5 -- (A, 2026-12-07: was 0.7 wide, 0.3 tall)
+		local edges = {
+			bar("Edge", Vector3.new(w, h, t), top * CFrame.new(0, h / 2, -d / 2 + t / 2), 0),
+			bar("Edge", Vector3.new(w, h, t), top * CFrame.new(0, h / 2, d / 2 - t / 2), 0),
+			bar("Edge", Vector3.new(t, h, d - 2 * t), top * CFrame.new(-w / 2 + t / 2, h / 2, 0), 0),
+			bar("Edge", Vector3.new(t, h, d - 2 * t), top * CFrame.new(w / 2 - t / 2, h / 2, 0), 0),
+		}
+		local floor = bar("Floor", Vector3.new(w - 2 * t, 0.04, d - 2 * t), top * CFrame.new(0, 0.03, 0), 0.5)
+		-- the light curtain: a see-through wall on each edge, drawn by SurfaceGuis on both faces (green at the floor, gone at
+		-- the top), with a bright band rising through it
+		local still = Feedback.reduced()
+		-- (A, 2026-12-07 later, record A-2026-12-07-burn-zone-low-upgrade-all; user: "molto piu bassa di adesso, ed un po troppo
+		-- luminosa") 1.2 studs (was 3.5), SurfaceGui Brightness 1 (was 2), fill and band more see-through
+		local CURTAIN_H = 1.2
+		local rise = TweenInfo.new(1.1, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, -1)
+		local pulse = TweenInfo.new(0.7, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+		local function curtain(length: number, at: CFrame)
+			local wall = Instance.new("Part")
+			wall.Name = "Curtain"
+			wall.Anchored, wall.CanCollide, wall.CanQuery, wall.CanTouch, wall.CastShadow = true, false, false, false, false
+			wall.Transparency = 1
+			wall.Size = Vector3.new(length, CURTAIN_H, 0.05)
+			wall.CFrame = at * CFrame.new(0, h + CURTAIN_H / 2, 0)
+			wall.Parent = model
+			for _, face in { Enum.NormalId.Front, Enum.NormalId.Back } do
+				local sg = Instance.new("SurfaceGui")
+				sg.Face = face
+				sg.LightInfluence = 0
+				sg.Brightness = 1
+				sg.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+				sg.PixelsPerStud = 12
+				sg.ClipsDescendants = true
+				sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+				sg.Adornee = wall
+				local fill = Instance.new("Frame")
+				fill.Name = "Fill"
+				fill.BorderSizePixel = 0
+				fill.BackgroundColor3 = FULL_GREEN
+				fill.Size = UDim2.fromScale(1, 1)
+				fill.Parent = sg
+				local fade = Instance.new("UIGradient")
+				fade.Rotation = -90 -- keypoint 0 at the floor
+				fade.Transparency = NumberSequence.new({
+					NumberSequenceKeypoint.new(0, 0.4),
+					NumberSequenceKeypoint.new(0.55, 0.75),
+					NumberSequenceKeypoint.new(1, 1),
+				})
+				fade.Parent = fill
+				if not still then
+					table.insert(tweens, TweenService:Create(fill, pulse, { BackgroundTransparency = 0.5 }))
+					local band = Instance.new("Frame")
+					band.Name = "Band"
+					band.BorderSizePixel = 0
+					band.BackgroundColor3 = Color3.fromRGB(205, 255, 215)
+					band.AnchorPoint = Vector2.new(0, 0.5)
+					band.Size = UDim2.fromScale(1, 0.35)
+					band.ZIndex = 2
+					band.Parent = sg
+					local soft = Instance.new("UIGradient")
+					soft.Rotation = 90
+					soft.Transparency = NumberSequence.new({
+						NumberSequenceKeypoint.new(0, 1),
+						NumberSequenceKeypoint.new(0.5, 0.55),
+						NumberSequenceKeypoint.new(1, 1),
+					})
+					soft.Parent = band
+					band.Position = UDim2.fromScale(0, 1.15)
+					table.insert(tweens, TweenService:Create(band, rise, { Position = UDim2.fromScale(0, -0.15) }))
+				end
+				sg.Parent = wall
+			end
+		end
+		curtain(w, top * CFrame.new(0, 0, -d / 2 + t / 2))
+		curtain(w, top * CFrame.new(0, 0, d / 2 - t / 2))
+		curtain(d, top * CFrame.new(-w / 2 + t / 2, 0, 0) * CFrame.Angles(0, math.rad(90), 0))
+		curtain(d, top * CFrame.new(w / 2 - t / 2, 0, 0) * CFrame.Angles(0, math.rad(90), 0))
+		if not still then
+			for _, e in edges do
+				table.insert(tweens, TweenService:Create(e, pulse, { Transparency = 0.2 }))
+			end
+			table.insert(tweens, TweenService:Create(floor, pulse, { Transparency = 0.65 }))
+		end
+		return { Model = model, Tweens = tweens }
+	end
+	local shownFull: boolean? = nil
+	local shownKind: string? = nil
+	local function refresh()
+		local full = bagIsFull()
+		for _, m in folder:GetChildren() do
+			local body = if m:IsA("Model") then m.PrimaryPart else nil
+			local sign = if body then body:FindFirstChild("Sign") else nil
+			if sign and sign:IsA("BillboardGui") then
+				sign.Enabled = full
+			end
+		end
+		local want = if full then (if inTutorial() then "Tutorial" else "Subtle") else nil
+		if full == shownFull and want == shownKind then
+			return
+		end
+		if full and shownFull ~= true then
+			for _, p in players do
+				placeLabels(p) -- the sign in front of the machine shown, and the arrow bobbing
+			end
+		end
+		shownFull = full
+		shownKind = want
+		if want and not glows[want] then
+			glows[want] = buildGlow(want)
+		end
+		for k, g in glows do
+			local on = k == want
+			g.Model.Parent = if on then workspace else nil
+			for _, tw in g.Tweens do
+				if on then
+					tw:Play()
+				else
+					tw:Pause()
+				end
+			end
+		end
+	end
+	for _, name in { "BagSpace", "BagCapacity", "InLobby", "TutStep", "BagUnlimited" } do
+		localPlayer:GetAttributeChangedSignal(name):Connect(refresh)
+	end
+	folder.DescendantAdded:Connect(function(d)
+		if d.Name == "Sign" and d:IsA("BillboardGui") then
+			d.Enabled = bagIsFull()
+			task.delay(0.5, function() -- (attach has run by then) place it in front of the machine
+				if bagIsFull() then
+					for _, p in players do
+						placeLabels(p)
+					end
+				end
+			end)
+		end
+	end)
+	refresh()
+end
 
 RunService.RenderStepped:Connect(function(dt)
 	local cam = workspace.CurrentCamera
@@ -1785,7 +2202,12 @@ local function burst(centre: Vector3, floorY: number, theme: Theme)
 	end)
 end
 
-local function cutscene(p: Player, stage: number)
+-- (A, 2026-11-28, record A-2026-11-28-live-fixes-burn-global-lag; user: the burn machine is one for the crew, "anche a tutti
+-- ci sono le animazioni quando si upgrada") withCamera = false: this client sees the same charge, burst and new machine
+-- where it stands, without the camera being taken (since 2026-12-07 only during a hostile event or another cutscene;
+-- otherwise every player gets the camera shot, see onLevel)
+local function cutscene(p: Player, stage: number, withCamera: boolean?)
+	local camOn = withCamera ~= false
 	local def = STAGES[stage]
 	local theme = THEMES[def.Theme]
 	local cam = workspace.CurrentCamera
@@ -1796,14 +2218,16 @@ local function cutscene(p: Player, stage: number)
 	local front = -origin.LookVector -- glTF front (+Z) is the AnimOrigin's -LookVector
 	front = Vector3.new(front.X, 0, front.Z)
 	front = if front.Magnitude > 0.1 then front.Unit else Vector3.new(0, 0, -1)
-	localPlayer:SetAttribute("InCutscene", true)
 	local savedType = cam.CameraType
 	local savedRot = cam.CFrame.Rotation
-	cam.CameraType = Enum.CameraType.Scriptable
 	local shot = CFrame.lookAt(centre + front * 13 * k + Vector3.new(0, 2.2 * k, 0), centre)
-	local fly = TweenService:Create(cam, TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), { CFrame = shot })
-	fly:Play()
-	fly.Completed:Wait()
+	if camOn then
+		localPlayer:SetAttribute("InCutscene", true)
+		cam.CameraType = Enum.CameraType.Scriptable
+		local fly = TweenService:Create(cam, TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), { CFrame = shot })
+		fly:Play()
+		fly.Completed:Wait()
+	end
 
 	-- 1. charge: the old machine (v1 or v2) glows, sparks and light build up, the camera shakes more and more
 	local hl = Instance.new("Highlight")
@@ -1834,10 +2258,14 @@ local function cutscene(p: Player, stage: number)
 	while os.clock() - t0 < 1.25 do
 		local k = (os.clock() - t0) / 1.25
 		local j = (0.03 + 0.12 * k) * theme.Shake
-		cam.CFrame = shot * CFrame.new(math.random() * j - j / 2, math.random() * j - j / 2, 0)
+		if camOn then
+			cam.CFrame = shot * CFrame.new(math.random() * j - j / 2, math.random() * j - j / 2, 0)
+		end
 		RunService.RenderStepped:Wait()
 	end
-	cam.CFrame = shot
+	if camOn then
+		cam.CFrame = shot
+	end
 
 	-- 2. burst: flash, shockwaves, coins, rays; the old machine disappears and the new one pops out
 	sparks.Enabled = false
@@ -1888,8 +2316,13 @@ local function cutscene(p: Player, stage: number)
 	while os.clock() - hold < 1.7 do
 		local k = math.clamp((os.clock() - hold) / 0.4, 0, 1)
 		local j = 0.18 * (1 - k) * theme.Shake
-		cam.CFrame = shot * CFrame.new(math.random() * j - j / 2, math.random() * j - j / 2, 0)
+		if camOn then
+			cam.CFrame = shot * CFrame.new(math.random() * j - j / 2, math.random() * j - j / 2, 0)
+		end
 		RunService.RenderStepped:Wait()
+	end
+	if not camOn then
+		return
 	end
 	local character = localPlayer.Character
 	local head = character and character:FindFirstChild("Head")
@@ -1910,8 +2343,14 @@ local function burnLevel(): number
 end
 local function upgradeWindowOpen(): boolean
 	local pg = localPlayer:FindFirstChild("PlayerGui")
-	local gui = pg and pg:FindFirstChild("FolkUpgrade")
-	return gui ~= nil and gui:IsA("ScreenGui") and gui.Enabled
+	-- (A, 2026-11-25, furnace rework) HOT MACHINES is bought in its own window at the furnace (WH_FurnaceUpgrade)
+	for _, name in { "FolkUpgrade", "WH_FurnaceUpgrade" } do
+		local gui = pg and pg:FindFirstChild(name)
+		if gui and gui:IsA("ScreenGui") and gui.Enabled then
+			return true
+		end
+	end
+	return false
 end
 -- the highest stage this level reaches whose assets are here (1 = v1)
 local function targetStage(): number
@@ -1923,6 +2362,23 @@ local function targetStage(): number
 		end
 	end
 	return best
+end
+-- (A, 2026-12-07, record A-2026-12-07-burn-zone-low-upgrade-all) a GUARD RAID or a JUGGERNAUT (EventConfig.Events[id].Good
+-- = false) in its warning or its fight (ReplicatedStorage.EventState Phase "Warning" / "Active"): no camera shot then
+local function hostileEvent(): boolean
+	local st = ReplicatedStorage:FindFirstChild("EventState")
+	local phase = st and st:GetAttribute("Phase")
+	local id = st and st:GetAttribute("Event")
+	if (phase ~= "Warning" and phase ~= "Active") or typeof(id) ~= "string" or id == "" then
+		return false
+	end
+	local shared = ReplicatedStorage:FindFirstChild("Shared")
+	local cfgModule = shared and shared:FindFirstChild("Events") and shared.Events:FindFirstChild("EventConfig")
+	local ok, cfg = pcall(function()
+		return if cfgModule and cfgModule:IsA("ModuleScript") then (require(cfgModule) :: any) else nil
+	end)
+	local def = if ok and cfg and cfg.Events then cfg.Events[id] else nil
+	return def == nil or def.Good ~= true -- an unknown event counts as hostile
 end
 local function onLevel(withCutscene: boolean)
 	if cutscenePending or targetStage() <= shown then
@@ -1959,12 +2415,20 @@ local function onLevel(withCutscene: boolean)
 				end
 			end
 			shown = stage
+			-- (A, 2026-12-07, record A-2026-12-07-burn-zone-low-upgrade-all; user: "quando si upgrada la fornace e c'e
+			-- un'animazione dovrebbe playare a tutti", asked: camera for everyone, then "se c'e un raid in corso non
+			-- dovrebbe") every player's camera flies to the machine, the buyer's and the crew's (before: only the buyer's,
+			-- from the LoopState folder's CrewUpBy_BurnSpeed). Not during a hostile event or another cutscene: then this
+			-- client sees the same animation where it stands, as the crew did before
+			local withCam = not hostileEvent() and localPlayer:GetAttribute("InCutscene") ~= true
 			if target then
-				local ok, err = pcall(cutscene, target, stage)
+				local ok, err = pcall(cutscene, target, stage, withCam)
 				if not ok then
 					warn("[BurnMachineAnimator] evolution cutscene: " .. tostring(err))
-					workspace.CurrentCamera.CameraType = Enum.CameraType.Custom
-					localPlayer:SetAttribute("InCutscene", false)
+					if withCam then
+						workspace.CurrentCamera.CameraType = Enum.CameraType.Custom
+						localPlayer:SetAttribute("InCutscene", false)
+					end
 				end
 			end
 			for _, p in players do

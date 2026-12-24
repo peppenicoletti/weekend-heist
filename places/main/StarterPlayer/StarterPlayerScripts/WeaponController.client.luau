@@ -1,9 +1,11 @@
 --!strict
 -- WeaponController (Agent B, 2026-11-16): client side of the ARMORY weapons (Shared/Weapons/WeaponConfig; server:
 -- Systems/WeaponSystem via WeaponService). Record: agent-coordination tasks/B-2026-11-16-armory-weapons.md.
---   * Input: Q (gamepad Y, or a tap on the weapon slot) puts the selected weapon in the hand or away; while it is out the
---     left mouse button / R2 / a tap attacks (the AR keeps firing while held), R (gamepad B) reloads, a tool key 1-9 puts
---     the weapon away (ToolController equips that tool). Own swings and shots show at once (prediction); the server
+--   * Input (Shared/Device.Binds; one tool and one weapon are carried since 2026-11-19, user: slot 1 = the tool, slot 2
+--     = the gun): 2 (gamepad D-pad right or Y, or a tap on the weapon slot) puts the selected weapon in the hand or away;
+--     while it is out the left mouse button / R2 / a tap / the touch pad's button attacks (the AR keeps firing while
+--     held), R (gamepad B, the touch pad's RELOAD) reloads, 1 (gamepad D-pad left, a tap on the tool slot) puts the
+--     weapon away. Own swings and shots show at once (prediction); the server
 --     checks the rate and the magazine and its WeaponFx drives everyone else's effects.
 --   * Effects (every player): arm swing / recoil / reload dip on the shoulder joint (C0, local only, no animation
 --     assets), bat trail, muzzle flash, tracer, impact sparks (built-in particle texture). Sounds: WeaponConfig's
@@ -28,13 +30,20 @@ local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
 local WeaponConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Weapons"):WaitForChild("WeaponConfig"))
+-- shared cues (Agent A, 2026-11-21): a random pitch 0.92-1.08 on every weapon sound, the purchase and the "no weapon"
+-- refusal readable with the sound off
+local Feedback = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Feedback"))
 local WeaponModels = require(ReplicatedStorage.Shared.Weapons:WaitForChild("WeaponModels"))
+local Device = require(ReplicatedStorage.Shared:WaitForChild("Device"))
 -- the casino pistol's moving parts and effects (the user's package, 2026-11-16)
 local PistolFX = require(ReplicatedStorage.Shared.Weapons:WaitForChild("CasinoPistolFX"))
+-- the Black Market's Royal Flush (B, 2026-11-20, record B-2026-11-20-black-market-gear): its baked clips on the viewmodel
+local FlushFX = require(ReplicatedStorage.Shared.Weapons:WaitForChild("RoyalFlushFX"))
+local flushRig: FlushFX.Rig? = nil
 
 local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera
-local remotes = ReplicatedStorage:WaitForChild("Remotes")
+local remotes = ReplicatedStorage:WaitForChild("Remotes", math.huge)
 local weaponUse = remotes:WaitForChild("WeaponUse") :: RemoteEvent
 local weaponFx = remotes:WaitForChild("WeaponFx") :: RemoteEvent
 
@@ -42,10 +51,13 @@ local GOLD = Color3.fromRGB(255, 205, 70)
 local SPARK_TEXTURE = "rbxasset://textures/particles/sparkles_main.dds"
 local SLOT_GAP = 16 -- px between the tool slot and the weapon slot (before the HUD scale)
 
+-- the tool slot's keys and buttons: they put the weapon away
 local TOOL_KEYS: { [Enum.KeyCode]: boolean } = {}
-for _, name in { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" } do
-	TOOL_KEYS[(Enum.KeyCode :: any)[name]] = true
-	TOOL_KEYS[(Enum.KeyCode :: any)["Keypad" .. name]] = true
+for _, k in Device.Binds.Slot1.keys do
+	TOOL_KEYS[k] = true
+end
+for _, k in Device.Binds.Slot1.pad do
+	TOOL_KEYS[k] = true
 end
 local ATTACK_KEYS: { [Enum.KeyCode]: boolean } = {}
 for _, k in WeaponConfig.AttackKeys do
@@ -57,7 +69,9 @@ end
 ----------------------------------------------------------------------------------------------------
 
 local function inMenu(): boolean
-	return player:GetAttribute("InMenu") == true or player:GetAttribute("InCutscene") == true
+	-- (B, 2026-12-18, record B-2026-12-18-rack-viewer) + the rack viewer (InRackView: set only by StarterPlayerScripts/
+	-- RackViewer, which runs only with ReleaseFlags.RackV2): no weapon in view, no weapon input while it frames the rack
+	return player:GetAttribute("InMenu") == true or player:GetAttribute("InCutscene") == true or player:GetAttribute("InRackView") == true
 end
 
 local function isOut(): boolean
@@ -192,7 +206,7 @@ local function playSound(def: WeaponConfig.WeaponDef, name: string, at: Instance
 		return
 	end
 	local volume = s.Volume * gain * (if own then 1 else 0.7)
-	local speed = (s.Speed or 1) * (1 + (math.random() - 0.5) * (s.Jitter or 0.08))
+	local speed = (s.Speed or 1) * Feedback.pitch()
 	local cut = s.Cut
 	if own or not at then
 		-- 2D, from the loaded pool: starts on this frame
@@ -383,13 +397,16 @@ local function heldWeapon(who: Player): Model?
 end
 
 -- own viewmodel (first person)
-local VIEW_SCALE = 0.5
+-- (B, 2026-11-21) bigger in first person, readable on phones (ToolController/HandGrips.WeaponBoost)
+local VIEW_SCALE = 0.5 * (require(script.Parent:WaitForChild("ToolController"):WaitForChild("HandGrips")) :: any).WeaponBoost
 local VIEW_OFFSET: { [string]: CFrame } = {
 	BaseballBat = CFrame.new(0.95, -0.95, -1.45) * CFrame.Angles(math.rad(40), math.rad(-8), math.rad(-18)),
 	-- the card fan: low on the right, the faces towards us, tilted up a little
 	CardFan = CFrame.new(0.6, -0.56, -1.3) * CFrame.Angles(math.rad(25), math.rad(-14), math.rad(6)),
 	-- the casino pistol (1.8 studs, 0.9 in the viewmodel): low on the right, pointing at the crosshair
 	CasinoPistol = CFrame.new(0.48, -0.42, -1.75) * CFrame.Angles(0, math.rad(4), 0),
+	-- the Royal Flush (2 studs, 1 in the viewmodel), its card fan on top
+	RoyalFlush = CFrame.new(0.55, -0.55, -1.7) * CFrame.Angles(math.rad(3), math.rad(16), math.rad(-4)),
 }
 local ARM_PARTS = { "RightUpperArm", "RightLowerArm", "RightHand", "Right Arm" }
 local viewModel: Model? = nil
@@ -411,6 +428,7 @@ local viewRig: PistolFX.Rig? = nil -- the casino pistol's viewmodel rig
 
 local function clearView()
 	table.clear(fanParts)
+	flushRig = nil
 	if viewRig then
 		PistolFX.destroy(viewRig)
 		viewRig = nil
@@ -484,6 +502,8 @@ local function buildView(def: WeaponConfig.WeaponDef)
 	end
 	if def.Rig == "CasinoPistol" then
 		viewRig = PistolFX.new(m, "view", 60 / (def.FireDelay or 0.14), nil)
+	elseif def.Rig == "RoyalFlush" then
+		flushRig = FlushFX.new(m)
 	end
 	playSound(def, "Equip", nil, true)
 end
@@ -659,6 +679,12 @@ local function playShot(who: Player, def: WeaponConfig.WeaponDef, to: Vector3, h
 	local muzzle = muzzleOf(who)
 	if def.Thrown == "Card" then
 		throwCard(who, def, muzzle, eye, to, hit, normal, own, math.clamp(card or 5, 1, 5))
+	elseif def.Rig == "RoyalFlush" then
+		-- the Royal Flush throws a card like the card fan (its five cards in turn), with its own Fire clip
+		throwCard(who, def, muzzle, eye, to, hit, normal, own, ((math.max(1, card or 1) - 1) % 5) + 1)
+		if own then
+			FlushFX.play(flushRig, "Fire")
+		end
 	elseif def.Rig == "CasinoPistol" then
 		local rig = if own then viewRig else heldPistolRig(who, def)
 		if rig then
@@ -695,7 +721,7 @@ local SUITS = {
 	{ "\u{2660}", Color3.fromRGB(240, 232, 220) }, { "\u{2665}", Color3.fromRGB(230, 30, 45) },
 	{ "\u{2666}", Color3.fromRGB(230, 30, 45) }, { "\u{2663}", Color3.fromRGB(240, 232, 220) },
 }
-local GLYPH_FONT = Font.fromEnum(Enum.Font.GothamBlack)
+local GLYPH_FONT = Font.fromEnum(Enum.Font.FredokaOne)
 type Glyph = { Att: Attachment, Label: TextLabel, Stroke: UIStroke, Vel: Vector3, Spin: number, Born: number, Life: number }
 local glyphs: { Glyph } = {}
 local MAX_GLYPHS = 48
@@ -1134,6 +1160,18 @@ end
 local refreshHud: () -> () = function() end
 local localCombo, lastLocalSwing = 0, -10
 
+local lastReloadCue = 0
+-- (Agent A, 2026-11-22) R with a full magazine: "MAGAZINE FULL" at the crosshair and a dull tick, no reload asked
+local function magFull(): boolean
+	local def = selectedDef()
+	if def and def.Kind == "Gun" and (def.MagSize or 0) > 0 and localAmmo >= (def.MagSize or 0) then
+		Feedback.tag("MAGAZINE FULL", Feedback.Colors.Grey, "Dud")
+		return true
+	end
+	return false
+end
+-- the Royal Flush's count to its five-card flush (the server fans every FlushEvery-th shot), from our own shots
+local flushCount = 0
 local function attackOnce(screenPoint: Vector2?)
 	local def = selectedDef()
 	if not def or not isOut() or inMenu() then
@@ -1158,11 +1196,17 @@ local function attackOnce(screenPoint: Vector2?)
 		return
 	end
 	if reloading() then
+		-- (Agent A, 2026-11-22) a press while reloading says so at the crosshair, at most every 0.6 s
+		if now - lastReloadCue > 0.6 then
+			lastReloadCue = now
+			Feedback.tag("RELOADING...", Feedback.Colors.Grey, "Dud")
+		end
 		return
 	end
 	if localAmmo <= 0 then
 		nextLocal = now + 0.3
 		playSound(def, "Empty", nil, true)
+		Feedback.tag("EMPTY: RELOADING", Feedback.Colors.Gold) -- (Agent A, 2026-11-22: the "0 / N" sat far from the aim)
 		weaponUse:FireServer("Reload")
 		return
 	end
@@ -1180,7 +1224,17 @@ local function toggle()
 		return
 	end
 	if next(ownedSet()) == nil then
-		return -- the server says "buy one at the ARMORY"
+		-- (A, 2026-12-04, record A-2026-12-03-eight-item-list, item 7) with no weapon the MAX TOOL slot takes key 2
+		-- (StarterPlayerScripts/MaxToolClient): no ARMORY notice then
+		local heistHud = player:FindFirstChildOfClass("PlayerGui") and player.PlayerGui:FindFirstChild("HeistHud")
+		if heistHud and (heistHud:GetAttribute("MaxSlot") == true or heistHud:GetAttribute("PiggySlot") == true) then -- (A, 2026-12-13) or the PIGGY POP's
+			return
+		end
+		-- (Agent A, 2026-11-21) the server's "buy one at the ARMORY" never came (nothing was sent): say it here
+		if player:GetAttribute("InGame") == true then
+			Feedback.notice("No weapon yet: buy one at the ARMORY", "bad")
+		end
+		return
 	end
 	holdingAttack = false
 	weaponUse:FireServer("Toggle")
@@ -1190,14 +1244,17 @@ UserInputService.InputBegan:Connect(function(input, processed)
 	if processed then
 		return
 	end
-	if input.KeyCode == WeaponConfig.ToggleKey or input.KeyCode == WeaponConfig.PadToggle then
+	if Device.isKey("Slot2", input.KeyCode) then
 		toggle()
 		return
 	end
 	if not isOut() then
 		return
 	end
-	if input.KeyCode == WeaponConfig.ReloadKey or input.KeyCode == WeaponConfig.PadReload then
+	if Device.isKey("Reload", input.KeyCode) then
+		if magFull() then
+			return
+		end
 		weaponUse:FireServer("Reload")
 	elseif TOOL_KEYS[input.KeyCode] then
 		-- a tool key: the weapon goes away (ToolController equips that tool)
@@ -1222,6 +1279,34 @@ UserInputService.TouchTapInWorld:Connect(function(position, processedByUI)
 		return
 	end
 	attackOnce(position)
+end)
+
+-- on-screen controls (the touch pad and the HUD's slots, through Device's action bus)
+Device.on("Slot2", function(down)
+	if down then
+		toggle()
+	end
+end)
+Device.on("Slot1", function(down)
+	if down and isOut() then
+		holdingAttack = false
+		weaponUse:FireServer("Holster")
+	end
+end)
+Device.on("Use", function(down)
+	if not isOut() then
+		return
+	end
+	holdingAttack = down
+	if down then
+		lastPressAttack = os.clock()
+		attackOnce(nil)
+	end
+end)
+Device.on("Reload", function(down)
+	if down and isOut() and not magFull() then
+		weaponUse:FireServer("Reload")
+	end
 end)
 
 ----------------------------------------------------------------------------------------------------
@@ -1258,24 +1343,33 @@ for i = 0, 3 do
 	bar.Parent = hitMarker
 end
 local hitToken = 0
+local killStreak, lastKillAt = 0, -10 -- (A, 2026-11-29 sound pass) kill streak for the Kill cue pitch
 local hitSoundId = "rbxassetid://9114126496" -- Pro Sound Effects: Dominoes Smack 18 (SFX), a tick (EventConfig.Sounds.EnemyHit)
-local function showHitMarker()
+-- A knock-out (Agent A, 2026-11-22; the server sends Kill = true) reads apart from a hit: red bars, a bigger pop that
+-- stays a moment longer, and a heavier tick.
+local function showHitMarker(kill: boolean?)
 	hitToken += 1
 	local my = hitToken
 	hitMarker.Visible = true
-	hitScale.Scale = 1.35
-	TweenService:Create(hitScale, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 }):Play()
-	local s = Instance.new("Sound")
-	s.SoundId = hitSoundId
-	s.Volume = 0.35
-	s.PlaybackSpeed = 1.5 + (math.random() - 0.5) * 0.1
-	if sfxGroup and sfxGroup:IsA("SoundGroup") then
-		s.SoundGroup = sfxGroup
+	local colour = if kill then Color3.fromRGB(255, 60, 60) else Color3.new(1, 1, 1)
+	for _, bar in hitMarker:GetChildren() do
+		if bar:IsA("Frame") then
+			bar.BackgroundColor3 = colour
+		end
 	end
-	s.Parent = SoundService
-	s:Play()
-	Debris:AddItem(s, 2)
-	task.delay(0.16, function()
+	hitScale.Scale = if kill then 1.9 else 1.35
+	TweenService:Create(hitScale, TweenInfo.new(if kill then 0.22 else 0.12, if kill then Enum.EasingStyle.Back else Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = if kill then 1.15 else 1 }):Play()
+	-- (A, 2026-11-29 sound pass) pooled tick (was a new Sound per play); a kill = Kill cue pitched up by the streak (KOs within 2 s, cap 5) + a softer tick
+	if kill then
+		local now = os.clock()
+		killStreak = if now - lastKillAt <= 2 then math.min(killStreak + 1, 5) else 1
+		lastKillAt = now
+		Feedback.play("Kill", { speed = 1.06 ^ killStreak })
+		Feedback.playId(hitSoundId, 0.25, 1.2)
+	else
+		Feedback.playId(hitSoundId, 0.35, 1.5)
+	end
+	task.delay(if kill then 0.4 else 0.16, function()
 		if my == hitToken then
 			hitMarker.Visible = false
 		end
@@ -1293,7 +1387,7 @@ weaponFx.OnClientEvent:Connect(function(kind: string, who: Player, id: string, d
 	end
 	local own = who == player
 	if own and (kind == "Swing" or kind == "Shot") and data and data.Enemy == true then
-		showHitMarker()
+		showHitMarker(data.Kill == true)
 	end
 	if kind == "Swing" then
 		if not own then
@@ -1309,7 +1403,33 @@ weaponFx.OnClientEvent:Connect(function(kind: string, who: Player, id: string, d
 			end)
 		end
 	elseif kind == "Shot" then
-		if not own then
+		if own and typeof((def :: any).FlushEvery) == "number" then
+			flushCount = if data and data.Flush then 0 else flushCount + 1
+			refreshHud()
+		end
+		local cards = data and data.Cards
+		if def.Rig == "RoyalFlush" and data and data.Flush == true and typeof(cards) == "table" then
+			-- the FIVE-CARD FLUSH: every card of the fan flies (the own middle one already flew at the click)
+			local eye = eyeOf(who.Character)
+			local muzzle = muzzleOf(who)
+			local middle = math.ceil(#cards / 2)
+			for k, c in cards do
+				if typeof(c) == "table" and typeof(c.To) == "Vector3" and eye and not (own and k == middle) then
+					throwCard(who, def, muzzle, eye, c.To, (c.Hits or 0) > 0, nil, own, ((k - 1) % 5) + 1)
+				end
+			end
+			playSound(def, "Flush", if own then nil else muzzle, own)
+			if own then
+				FlushFX.play(flushRig, "FiveCardFlush")
+			end
+			if not own then
+				local arm = if who.Character then armOf(who.Character :: Model) else nil
+				if arm then
+					arm.KickAt = os.clock()
+				end
+				playSound(def, "Shot", muzzle, false)
+			end
+		elseif not own then
 			local to = data and data.To
 			if typeof(to) == "Vector3" then
 				playShot(who, def, to, data.Hit == true, if typeof(data.Normal) == "Vector3" then data.Normal else nil, false, if typeof(data.Card) == "number" then data.Card else 5)
@@ -1317,6 +1437,9 @@ weaponFx.OnClientEvent:Connect(function(kind: string, who: Player, id: string, d
 		end
 	elseif kind == "Reload" then
 		local character = who.Character
+		if def.Rig == "RoyalFlush" and own then
+			FlushFX.play(flushRig, "Reload")
+		end
 		if def.Rig == "CasinoPistol" then
 			-- the package's reload: magazine out / in, tilt, left hand on the magazine (no arm dip)
 			local rig = if own then viewRig else heldPistolRig(who, def)
@@ -1353,6 +1476,10 @@ weaponFx.OnClientEvent:Connect(function(kind: string, who: Player, id: string, d
 		if not own then
 			playSound(def, "Empty", muzzleOf(who), false)
 		end
+	elseif kind == "Bought" and own then
+		-- (Agent A, 2026-11-21: a weapon purchase had no effect of its own) the coin cascade the tools play, beside the
+		-- server's green notice
+		Feedback.playId("rbxassetid://95449607399192", 0.6)
 	end
 end)
 
@@ -1401,7 +1528,7 @@ end
 
 local playerGui = player:WaitForChild("PlayerGui")
 local hud = playerGui:WaitForChild("HeistHud", 20) :: ScreenGui?
-local FONT = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.Heavy)
+local FONT = Font.fromEnum(Enum.Font.FredokaOne)
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "WH_WeaponHud"
@@ -1480,6 +1607,10 @@ local previewCam = Instance.new("Camera")
 previewCam.FieldOfView = 30
 previewCam.Parent = preview
 preview.CurrentCamera = previewCam
+-- (A, 2026-12-22, record A-2026-12-22-phone-hud-layout) the slot's box is drawn at ZIndex 3: the weapon's picture (and its
+-- key, below) stood behind it, nearly black
+local PICTURE_Z = if (require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PhoneHud")) :: any).On then 4 else 1
+preview.ZIndex = PICTURE_Z
 
 local function textLabel(name: string, text: string, size: UDim2, pos: UDim2, anchor: Vector2, textSize: number, parent: Instance): TextLabel
 	local l = Instance.new("TextLabel")
@@ -1500,9 +1631,16 @@ local function textLabel(name: string, text: string, size: UDim2, pos: UDim2, an
 	return l
 end
 
-local badge = textLabel("Key", "Q", UDim2.fromOffset(26, 26), UDim2.fromOffset(2, 2), Vector2.zero, 20, stage)
+local badge = textLabel("Key", "2", UDim2.fromOffset(26, 26), UDim2.fromOffset(2, 2), Vector2.zero, 20, stage)
+badge.ZIndex = PICTURE_Z + 1
 badge.TextColor3 = GOLD
 local ammoLabel = textLabel("Ammo", "", UDim2.fromOffset(160, 26), UDim2.new(0.5, 0, 0, -4), Vector2.new(0.5, 1), 20, slotFrame)
+-- (B, 2026-12-01, mobile UI audit T2) on a phone the ammo line is 12+ px on screen and sits on a dark pill (set in layout)
+local ammoPad = Instance.new("UIPadding")
+ammoPad.Parent = ammoLabel
+local ammoCorner = Instance.new("UICorner")
+ammoCorner.CornerRadius = UDim.new(0, 8)
+ammoCorner.Parent = ammoLabel
 
 local button = Instance.new("TextButton")
 button.Name = "Tap"
@@ -1540,10 +1678,171 @@ local function setPreview(def: WeaponConfig.WeaponDef?)
 end
 
 local function layout()
-	local k = math.clamp(camera.ViewportSize.Y / 1080, 0.6, 1)
+	local k = Device.hudScale()
+	-- (B, 2026-12-19, phone icons; user: the UI is still too big on a phone) a phone (touch + compact screen) draws the hotbar
+	-- at HeistHud's HotbarScale (HUD: 0.8 of the HUD's scale, the tool slot about 48 px): this slot, the row's slot width and
+	-- HotbarShift below use it, so the weapon slot matches the tool slot. Elsewhere (no attribute) the HUD's scale, as before
+	if Device.input() == "touch" and Device.compact() then
+		local hs = hud and hud:GetAttribute("HotbarScale")
+		if typeof(hs) == "number" and hs > 0 then
+			k = hs
+		end
+	end
 	fit.Scale = k
-	-- right of HeistHud.ToolSlot (104 px wide at the same scale, anchored at the bottom centre, 22 px up)
-	slotFrame.Position = UDim2.new(0.5, (52 + SLOT_GAP + 52) * k, 1, -22)
+	-- (B, 2026-12-01, mobile UI audit T2) ammo text design size ceil(12 / k) on a phone / touch screen, on a dark pill that grows with the text
+	if Device.compact() or Device.input() == "touch" then
+		local ts = math.clamp(math.ceil(12 / k), 20, 28) -- (B, 2026-12-19, phone icons: up to 28, so the phone's smaller slot keeps 12 px)
+		ammoLabel.TextSize = ts
+		ammoLabel.AutomaticSize = Enum.AutomaticSize.X
+		ammoLabel.Size = UDim2.fromOffset(0, ts + 8)
+		ammoLabel.BackgroundColor3 = Color3.new(0, 0, 0)
+		ammoLabel.BackgroundTransparency = 0.45
+		ammoPad.PaddingLeft = UDim.new(0, 8)
+		ammoPad.PaddingRight = UDim.new(0, 8)
+	else
+		ammoLabel.TextSize = 20
+		ammoLabel.AutomaticSize = Enum.AutomaticSize.None
+		ammoLabel.Size = UDim2.fromOffset(160, 26)
+		ammoLabel.BackgroundTransparency = 1
+		ammoPad.PaddingLeft = UDim.new(0, 0)
+		ammoPad.PaddingRight = UDim.new(0, 0)
+	end
+	Device.badge(badge, "Slot2") -- "2", the gamepad's button, nothing on touch
+	-- (Agent A, 2026-11-25, user: "ui non centrata quando si hanno piu item nell'inventario") the hotbar is centred as a
+	-- group: alone, HeistHud.ToolSlot (104 px, anchored at the bottom centre, 16 px up) sits in the middle; with the weapon
+	-- slot beside it the pair (104 + SLOT_GAP + 104) is centred: the tool slot half a slot plus half the gap left of the
+	-- middle, the weapon slot as far right. The shift goes on HeistHud as HotbarShift (design px): on touch HUD fit()
+	-- moves the bag / token readouts left by as much.
+	-- (A, 2026-12-04, record A-2026-12-03-eight-item-list, item 7; user: "the slot should be on the right, when you have
+	-- no gun its the second slot, if you have the gun its the third") the MAX TOOL slot (StarterPlayerScripts/MaxToolClient:
+	-- PlayerGui.WH_MaxTool.Slot, shown while HeistHud's attribute MaxSlot is true) joins the row at its right end, and the
+	-- row of 1-3 slots stays centred. half = how far the tool slot sits left of the middle (was 0 or 52 + SLOT_GAP / 2).
+	local maxGui = playerGui:FindFirstChild("WH_MaxTool")
+	local maxSlot = maxGui and maxGui:FindFirstChild("Slot")
+	local maxOn = hud ~= nil and hud:GetAttribute("MaxSlot") == true and maxSlot ~= nil and maxSlot:IsA("GuiObject")
+	-- (A, 2026-12-13, record A-2026-12-13-throwable-slot; user: "aggiungi un altro slot a robux, slot 3, il guanto va al 4")
+	-- the PIGGY POP slot (StarterPlayerScripts/PiggyPopClient: PlayerGui.WH_PiggyPop.Slot, shown while HeistHud's attribute
+	-- PiggySlot is true) sits after the weapon slot and before the MAX TOOL slot
+	local piggyGui = playerGui:FindFirstChild("WH_PiggyPop")
+	local piggySlot = piggyGui and piggyGui:FindFirstChild("Slot")
+	local piggyOn = hud ~= nil and hud:GetAttribute("PiggySlot") == true and piggySlot ~= nil and piggySlot:IsA("GuiObject")
+	-- (B, 2026-12-19, phone UI; user: "One R$ slot, after 60 s") a phone (touch + compact screen): the PIGGY and MAX slots
+	-- hide (their clients) and the 44 px R$ slot (WH_RobuxSlot.Slot, built at the end of this section) stands for both at
+	-- the row's right end, centred on the tool slot's height; the slots are 3 px apart (their boxes about 8), and the row
+	-- moves left as much as it takes (up to 48 px) to leave the buff row (PerkBadges) one 44 px icon and its 8 px before
+	-- the FIRE / VACUUM button (read as PerkBadges.place reads it). PC, tablets and gamepads: unchanged below
+	-- (B, 2026-12-20, record B-2026-12-20-phone-robux-picker; user: two passes on screen, not one) room for TWO small buff
+	-- icons (2 x 36 + 6 = 78 px), not one 44 px icon: with the weapon slot shown the buff row had ~57 px and fell back to
+	-- one icon; still up to 48 px of shift
+	-- (A, 2026-12-22, record A-2026-12-22-phone-hud-layout) the new phone HUD: the whole bottom band from one place
+	-- (Shared/PhoneHud.band): pockets | tool, weapon, PIGGY, MAX | buffs | FIRE / GRAB. HUD reads HotbarFit (the slots' shrink
+	-- on the smallest phones) and BandPocketX (the pockets' left edge, px); it publishes PocketW (their width, px)
+	local phoneHud = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PhoneHud")) :: any
+	if phoneHud.On and hud and Device.input() == "touch" and Device.compact() and gui.AbsoluteSize.X > 0 then
+		local size, origin = gui.AbsoluteSize, gui.AbsolutePosition
+		local touchGui = playerGui:FindFirstChild("TouchGui")
+		local jump = touchGui and touchGui:FindFirstChild("JumpButton", true)
+		local jumpLeft, js = 0, 0
+		if jump and jump:IsA("GuiObject") and jump.AbsoluteSize.X > 0 then
+			jumpLeft, js = jump.AbsolutePosition.X - origin.X, jump.AbsoluteSize.X
+		else
+			local small = math.min(size.X, size.Y) <= 500
+			js = if small then 70 else 120
+			jumpLeft = size.X - (if small then 95 else 170)
+		end
+		local slots: { GuiObject } = {}
+		local bandTool = hud:FindFirstChild("ToolSlot")
+		if bandTool and bandTool:IsA("GuiObject") then
+			table.insert(slots, bandTool)
+		end
+		if slotFrame.Visible then
+			table.insert(slots, slotFrame)
+		end
+		if piggyOn and piggySlot and piggySlot:IsA("GuiObject") then
+			table.insert(slots, piggySlot)
+		end
+		if maxOn and maxSlot and maxSlot:IsA("GuiObject") then
+			table.insert(slots, maxSlot)
+		end
+		local pocketW = hud:GetAttribute("PocketW")
+		local base = Device.hudScale() * 0.8 -- (HUD's scale of a phone's slots)
+		local band = phoneHud.band(size.X, base, math.max(1, #slots), if typeof(pocketW) == "number" then pocketW else 104,
+			math.min(size.X - 12, jumpLeft - 12 - math.clamp(js * 1.25, 84, 150)) - 4)
+		fit.Scale = band.Scale
+		for i, s in slots do
+			s.Position = UDim2.new(0, math.floor(band.Left + (i - 1) * band.Step + band.Slot / 2 + 0.5), 1, -16)
+		end
+		for name, v in { HotbarFit = band.Scale / base, BandPocketX = band.Pocket, HotbarShift = (size.X / 2 - band.Left - band.Slot / 2) / band.Scale } do
+			local was = hud:GetAttribute(name)
+			if typeof(was) ~= "number" or math.abs(was - v) > 0.001 then
+				hud:SetAttribute(name, v)
+			end
+		end
+		return
+	end
+	if Device.input() == "touch" and Device.compact() then
+		local rsGui = playerGui:FindFirstChild("WH_RobuxSlot")
+		local rs = rsGui and rsGui:FindFirstChild("Slot")
+		local rsOn = rs ~= nil and rs:IsA("GuiObject") and rs.Visible
+		local gapPx = 3
+		local slotPx = 104 * k
+		local rsPx = if rs and rs:IsA("GuiObject") then rs.Size.X.Offset else 44
+		local total = slotPx + (if slotFrame.Visible then gapPx + slotPx else 0) + (if rsOn then gapPx + rsPx else 0)
+		local shiftPx = 0
+		local size, origin = gui.AbsoluteSize, gui.AbsolutePosition
+		if size.X > 0 then
+			local touchGui = playerGui:FindFirstChild("TouchGui")
+			local jump = touchGui and touchGui:FindFirstChild("JumpButton", true)
+			local jumpLeft, js = 0, 0
+			if jump and jump:IsA("GuiObject") and jump.AbsoluteSize.X > 0 then
+				jumpLeft, js = jump.AbsolutePosition.X - origin.X, jump.AbsoluteSize.X
+			else
+				local small = math.min(size.X, size.Y) <= 500
+				js = if small then 70 else 120
+				jumpLeft = size.X - (if small then 95 else 170)
+			end
+			local fireLeft = math.min(size.X - 12, jumpLeft - 12 - math.clamp(js * 1.25, 84, 150) - 10)
+			shiftPx = math.clamp(size.X / 2 + total / 2 - (fireLeft - 8 - (2 * 36 + 6)), 0, 48) -- (B, 2026-12-20: was 44, one icon)
+		end
+		local x = -total / 2 - shiftPx -- the row's left end, px from the middle
+		local toolX = x + slotPx / 2
+		local phoneToolSlot = hud and hud:FindFirstChild("ToolSlot")
+		if phoneToolSlot and phoneToolSlot:IsA("GuiObject") then
+			phoneToolSlot.Position = UDim2.new(0.5, toolX, 1, -16)
+		end
+		x += slotPx + gapPx
+		slotFrame.Position = UDim2.new(0.5, x + slotPx / 2, 1, -16)
+		if slotFrame.Visible then
+			x += slotPx + gapPx
+		end
+		if rsOn and rs and rs:IsA("GuiObject") then
+			rs.Position = UDim2.new(0.5, x + rsPx / 2, 1, -16 - (slotPx - rsPx) / 2)
+		end
+		local shift = -toolX / k -- design px: how far the tool slot sits left of the middle (HUD's readouts follow it)
+		if hud and hud:GetAttribute("HotbarShift") ~= shift then
+			hud:SetAttribute("HotbarShift", shift)
+		end
+		return
+	end
+	local count = 1 + (if slotFrame.Visible then 1 else 0) + (if piggyOn then 1 else 0) + (if maxOn then 1 else 0)
+	local step = 104 + SLOT_GAP
+	local half = (count - 1) * step / 2
+	slotFrame.Position = UDim2.new(0.5, (step - half) * k, 1, -16) -- (Agent A, 2026-11-24, HUD layout: 16 px, as the tool slot)
+	local toolSlot = hud and hud:FindFirstChild("ToolSlot")
+	if toolSlot and toolSlot:IsA("GuiObject") then
+		toolSlot.Position = UDim2.new(0.5, -half * k, 1, -16)
+	end
+	local index = 1 + (if slotFrame.Visible then 1 else 0)
+	if piggyOn and piggySlot and piggySlot:IsA("GuiObject") then
+		piggySlot.Position = UDim2.new(0.5, (index * step - half) * k, 1, -16)
+		index += 1
+	end
+	if maxOn and maxSlot and maxSlot:IsA("GuiObject") then
+		maxSlot.Position = UDim2.new(0.5, (index * step - half) * k, 1, -16)
+	end
+	if hud and hud:GetAttribute("HotbarShift") ~= half then
+		hud:SetAttribute("HotbarShift", half)
+	end
 end
 
 local function dimToolSlot(dim: boolean)
@@ -1564,8 +1863,17 @@ local wasOut = false
 refreshHud = function()
 	local owned = ownedSet()
 	local def = selectedDef()
-	slotFrame.Visible = next(owned) ~= nil and not inMenu()
-	gui.Enabled = not inMenu()
+	local showSlot = next(owned) ~= nil and not inMenu()
+	if slotFrame.Visible ~= showSlot then
+		slotFrame.Visible = showSlot
+		layout() -- (2026-11-25) the pair re-centres when the weapon slot comes or goes
+	end
+	-- (B, 2026-12-01, mobile UI audit R1 / R2 / E3) the hotbar steps aside for the revive card and the game-over / victory screens on a
+	-- phone or touch screen (ReviveClient sets ReviveCard, ResultsPanel sets ResultsOpen; both local attributes)
+	local covered = (player:GetAttribute("ReviveCard") == true or player:GetAttribute("ResultsOpen") == true
+		or (require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PhoneHud")) :: any).covered(hud)) -- (A, 2026-12-22) + under an open window
+		and (Device.compact() or Device.input() == "touch")
+	gui.Enabled = not inMenu() and not covered
 	setPreview(def)
 	local out = isOut()
 	if outline then
@@ -1586,8 +1894,17 @@ refreshHud = function()
 		ammoLabel.Text = "RELOADING"
 	else
 		ammoLabel.Text = string.format("%d / %d", math.max(0, localAmmo), def.MagSize or 0)
+		-- (Agent A, 2026-11-22) the Royal Flush shows how close its five-card flush is
+		local every = (def :: any).FlushEvery
+		if typeof(every) == "number" and every > 0 then
+			ammoLabel.Text ..= if flushCount >= every - 1 then "   FLUSH NEXT!" else string.format("   FLUSH %d/%d", flushCount, every)
+		end
 	end
-	ammoLabel.TextColor3 = if def and def.Kind == "Gun" and localAmmo <= 0 then Color3.fromRGB(255, 120, 110) else Color3.new(1, 1, 1)
+	-- red when empty, amber at a quarter or less (Agent A, 2026-11-22: low ammo had no warning)
+	local mag = if def then (def.MagSize or 0) else 0
+	ammoLabel.TextColor3 = if def and def.Kind == "Gun" and localAmmo <= 0 then Color3.fromRGB(255, 120, 110)
+		elseif def and def.Kind == "Gun" and mag > 0 and localAmmo <= math.ceil(mag * 0.25) then Color3.fromRGB(255, 190, 60)
+		else Color3.new(1, 1, 1)
 	ammoLabel.Visible = out
 end
 
@@ -1618,7 +1935,7 @@ player:GetAttributeChangedSignal("WeaponOut"):Connect(function()
 	setHoldPose(isOut())
 	refreshHud()
 end)
-for _, name in { "Weapon", "WeaponsOwned", "InMenu", "InCutscene" } do
+for _, name in { "Weapon", "WeaponsOwned", "InMenu", "InCutscene", "ReviveCard", "ResultsOpen", "InRackView" } do -- (B, 2026-12-01, audit R1 / E3) + the cover flags; (B, 2026-12-18) + the rack viewer
 	player:GetAttributeChangedSignal(name):Connect(function()
 		localAmmo = serverAmmo()
 		refreshHud()
@@ -1629,12 +1946,800 @@ player.CharacterAdded:Connect(function(character)
 	holdingAttack = false
 	setHoldPose(isOut())
 end)
+-- (B, 2026-12-01, mobile UI round 2 R2-W1) on a phone / touch screen the invisible Tap (60 x 60) over the weapon slot must not take
+-- input while a window is open: it lay over the furnace window's Buy button (the HUD stays Enabled under windows). Tap is hidden
+-- (so it takes no input) while any window gui is on; it is recomputed from the real state on each change, no guard flags.
+local WINDOW_NAMES = { WH_FurnaceUpgrade = true, WH_GameSettings = true, WH_Wheel = true, WH_Revive = true, WH_Results = true }
+local watched: { [Instance]: boolean } = {}
+local function windowOpen(): boolean
+	for _, g in playerGui:GetChildren() do
+		if g:IsA("ScreenGui") and g.Enabled then
+			local kind = g:GetAttribute("FolkStud")
+			if kind == "lobby" or kind == "upgrade" or WINDOW_NAMES[g.Name] then
+				return true
+			end
+		end
+	end
+	return false
+end
+local function tapGuard()
+	local phone = Device.compact() or Device.input() == "touch"
+	button.Visible = not (phone and windowOpen())
+	-- (B, 2026-12-19, phone UI) the R$ slot (below) reads it: no taps and no picker while a window is open
+	local rs = playerGui:FindFirstChild("WH_RobuxSlot")
+	if rs then
+		rs:SetAttribute("WindowOpen", windowOpen())
+	end
+end
+local function watchGui(g: Instance)
+	if g:IsA("ScreenGui") and not watched[g] then
+		watched[g] = true
+		g:GetPropertyChangedSignal("Enabled"):Connect(tapGuard)
+		g:GetAttributeChangedSignal("FolkStud"):Connect(tapGuard)
+	end
+end
+for _, g in playerGui:GetChildren() do
+	watchGui(g)
+end
+playerGui.ChildAdded:Connect(function(g)
+	watchGui(g)
+	tapGuard()
+end)
+playerGui.ChildRemoved:Connect(function(g)
+	watched[g] = nil
+	tapGuard()
+end)
+
 camera:GetPropertyChangedSignal("ViewportSize"):Connect(layout)
+if hud then
+	hud:GetAttributeChangedSignal("MaxSlot"):Connect(layout) -- (A, 2026-12-04) the MAX TOOL slot came or went
+	hud:GetAttributeChangedSignal("PiggySlot"):Connect(layout) -- (A, 2026-12-13) the PIGGY POP slot came or went
+	hud:GetAttributeChangedSignal("HotbarScale"):Connect(layout) -- (B, 2026-12-19, phone icons) the phone hotbar's scale (HUD)
+	hud:GetAttributeChangedSignal("PocketW"):Connect(layout) -- (A, 2026-12-22) the pockets' plate got wider or narrower (HUD)
+	;(require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PhoneHud")) :: any).onCovered(hud, function() -- (A, 2026-12-22)
+		refreshHud()
+	end)
+end
+Device.Changed:Connect(function()
+	layout()
+	tapGuard()
+end)
+-- (B, 2026-12-19, phone UI) the phone row (layout) reads Roblox's JumpButton (PlayerGui.TouchGui) only when it runs: it runs
+-- again when TouchGui or its JumpButton appears or goes, and when the button changes size or place (the PlayerModule builds
+-- TouchGui when touch is first used and builds / resizes JumpButton after this script's first layout). One deferred run per
+-- burst of changes
+do
+	local relayoutQueued = false
+	local function relayoutSoon()
+		if not relayoutQueued then
+			relayoutQueued = true
+			task.defer(function()
+				relayoutQueued = false
+				layout()
+			end)
+		end
+	end
+	local touchConns: { RBXScriptConnection } = {}
+	local jumpConns: { RBXScriptConnection } = {}
+	local watchedTouch: Instance? = nil
+	local watchedJump: GuiObject? = nil
+	local function drop(list: { RBXScriptConnection })
+		for _, c in list do
+			c:Disconnect()
+		end
+		table.clear(list)
+	end
+	local function findJump()
+		local tg = watchedTouch
+		local j = if tg and tg.Parent then tg:FindFirstChild("JumpButton", true) else nil
+		local jumpNow: GuiObject? = if j and j:IsA("GuiObject") then j else nil
+		if jumpNow ~= watchedJump then
+			drop(jumpConns)
+			watchedJump = jumpNow
+			if jumpNow then
+				table.insert(jumpConns, jumpNow:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayoutSoon))
+				table.insert(jumpConns, jumpNow:GetPropertyChangedSignal("AbsolutePosition"):Connect(relayoutSoon))
+			end
+			relayoutSoon()
+		end
+	end
+	local function watchTouch(tg: Instance?)
+		if tg == watchedTouch then
+			return
+		end
+		drop(touchConns)
+		watchedTouch = tg
+		if tg then
+			table.insert(touchConns, tg.DescendantAdded:Connect(function(d: Instance)
+				if d.Name == "JumpButton" then
+					task.defer(findJump)
+				end
+			end))
+			table.insert(touchConns, tg.DescendantRemoving:Connect(function(d: Instance)
+				if d == watchedJump then
+					task.defer(findJump)
+				end
+			end))
+		end
+		findJump()
+		relayoutSoon()
+	end
+	playerGui.ChildAdded:Connect(function(c: Instance)
+		if c.Name == "TouchGui" then
+			watchTouch(c)
+		end
+	end)
+	playerGui.ChildRemoved:Connect(function(c: Instance)
+		if c == watchedTouch then
+			watchTouch(playerGui:FindFirstChild("TouchGui"))
+		end
+	end)
+	watchTouch(playerGui:FindFirstChild("TouchGui"))
+end
 layout()
+tapGuard()
 refreshHud()
 if isOut() then
 	setHoldPose(true)
 end
+
+----------------------------------------------------------------------------------------------------
+-- (B, 2026-12-19, phone UI) The R$ slot: phones only
+----------------------------------------------------------------------------------------------------
+-- User 2026-12-19: "One R$ slot, after 60 s" and "Two taps on phones". On a phone (touch + Device.compact()) the MAX 60s and
+-- PIGGY POP slots (MaxToolClient, PiggyPopClient) hide and this one 44 px slot stands for both: PlayerGui.WH_RobuxSlot.Slot
+-- (attribute HotbarSlot = true; PerkBadges counts it in the hotbar; layout() puts it at the row's right end). It shows while
+-- either client's gui says PhoneShow (their rules: PromptGate.phoneSlotsOk = the first earnings in this heist + 60 s, or a
+-- saved / running item), and reads "MAX 0:42" while a MAX TOOL runs. A tap opens the picker above the hotbar (where:
+-- placePicker below) (WH_RobuxSlot.Picker: one button per item with its state and Roblox's price, and X); a tap on an item
+-- fires that client's PhonePress (its gui's BindableEvent): the client's own press (buy, use, in hand, away), so Roblox's
+-- purchase window is the second tap. Items keep their clients' look rules (PhoneTitle / PhoneTag / PhoneRobux / PhoneOff /
+-- PhoneLit / PhoneTimer / PhoneSaved). The picker closes after 5 s untouched, on a tap on the world, the X, an item, a
+-- window opening, the slot going away (menu, cutscene, rack view), the heist's end, the revive card, the results, a knock-out.
+-- (B, 2026-12-19, phone UI) PromptGate.phoneSlotsOk also waits for a free screen (Gate.why at Robux priority: no window,
+-- card, event or scene up) and stamps the Robux pacing on a phone only; saved and running items still show the slot at once.
+-- While the picker is open the LocalPlayer attribute RobuxPickerOpen is true (WH_TalentBadge hides its chip under it); the
+-- phone row is laid out again when Roblox's TouchGui / JumpButton appears or moves (above).
+-- (B, 2026-12-19, phone UI; round-3 tester at 780 x 360) the open picker draws over the heist rail (this gui's DisplayOrder is
+-- PICKER_ORDER while it is open, BASE_ORDER again once closed) and is placed clear of the HUD a tap goes to (placePicker).
+-- (B, 2026-12-20, record B-2026-12-20-phone-robux-picker; user: on a phone the picker showed only the words, "non l'immagine
+-- come da pc") each item button shows its picture on the left, copied from its PC slot (fillArt), the title and the price
+-- beside it: 132 x 52 px buttons (were 100 x 40).
+;(function()
+	if (require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PhoneHud")) :: any).On then
+		return -- (A, 2026-12-22, record A-2026-12-22-phone-hud-layout; user: "l'icona dei robux ... la rimuovi e metti gli slot con robux subito visibili")
+	end
+	local RS = 44 -- px on the screen
+	local IDLE = 5 -- s the picker stays open untouched
+	local GREEN = Color3.fromHex("2BB24C") -- the price ribbons' green
+	local RED = Color3.fromHex("E8343A")
+	local GOLDEN = Color3.fromHex("FFC21A")
+	local GREY = Color3.fromHex("4A4458")
+	local PLATE = Color3.fromHex("160628")
+	local BLACK, WHITE = Color3.new(0, 0, 0), Color3.new(1, 1, 1)
+	local ROBUX_ICON = "rbxasset://textures/ui/common/robux.png"
+	local ITEMS = { { key = "Max", gui = "WH_MaxTool" }, { key = "Piggy", gui = "WH_PiggyPop" } }
+	-- (B, 2026-12-19, phone UI) the picker's order while open: over the heist rail (UpgradeRail, 10) and the Xmas tile (11),
+	-- under the notice line (WH_Notice, 70) and the windows (40+); its sizes (px on the screen); CLEAR: px kept from the HUD
+	-- it avoids, EDGE: from the screen's edges
+	local PICKER_ORDER = 12
+	local ITEM_W, ROW_H, STACK_H, CLOSE_W, PAD, SPACE = 132, 52, 52, 36, 5, 6 -- (B, 2026-12-20: were 100, 40, 44 before the pictures)
+	local ART = 44 -- (B, 2026-12-20) px, an item's picture
+	local CLEAR, EDGE = 6, 8
+
+	local function phone(): boolean
+		return Device.input() == "touch" and Device.compact()
+	end
+	local function corner(parent: Instance, r: number)
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, r)
+		c.Parent = parent
+	end
+	local function rimOf(parent: Instance, thickness: number, border: boolean): UIStroke
+		local s = Instance.new("UIStroke")
+		s.Thickness = thickness
+		s.Color = BLACK
+		if border then
+			s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		end
+		s.Parent = parent
+		return s
+	end
+	local function words(name: string, size: number, parent: Instance): TextLabel
+		local l = Instance.new("TextLabel")
+		l.Name = name
+		l.BackgroundTransparency = 1
+		l.FontFace = FONT
+		l.Text = ""
+		l.TextSize = size
+		l.TextColor3 = WHITE
+		l.ZIndex = 4
+		rimOf(l, 1.5, false)
+		l.Parent = parent
+		return l
+	end
+
+	local rsGui = Instance.new("ScreenGui")
+	rsGui.Name = "WH_RobuxSlot"
+	rsGui.ResetOnSpawn = false
+	rsGui.IgnoreGuiInset = true
+	rsGui.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+	rsGui.DisplayOrder = gui.DisplayOrder + 1 -- (the picker over the weapon slot's ammo line)
+	local BASE_ORDER = rsGui.DisplayOrder -- (B, 2026-12-19, phone UI) closed; PICKER_ORDER while the picker is open
+	rsGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+	local slot = Instance.new("Frame")
+	slot.Name = "Slot"
+	slot.AnchorPoint = Vector2.new(0.5, 1)
+	slot.Position = UDim2.new(0.5, 0, 1, -24)
+	slot.Size = UDim2.fromOffset(RS, RS)
+	slot.BackgroundColor3 = GREEN
+	slot.Visible = false
+	slot:SetAttribute("HotbarSlot", true)
+	slot.Parent = rsGui
+	corner(slot, 10)
+	local rim = rimOf(slot, 3, true)
+	local slotPop = Instance.new("UIScale")
+	slotPop.Parent = slot
+	local robuxIcon = Instance.new("ImageLabel")
+	robuxIcon.Name = "Robux"
+	robuxIcon.BackgroundTransparency = 1
+	robuxIcon.Image = ROBUX_ICON
+	robuxIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+	robuxIcon.Position = UDim2.fromScale(0.5, 0.5)
+	robuxIcon.Size = UDim2.fromOffset(26, 26)
+	robuxIcon.ZIndex = 3
+	robuxIcon.Parent = slot
+	local face = words("Face", 13, slot) -- "MAX" over the time left
+	face.Size = UDim2.fromScale(1, 1)
+	face.LineHeight = 0.95
+	face.Visible = false
+	local savedBadge = words("Saved", 12, slot) -- saved items (theirs already): a gold dot with the count
+	savedBadge.AnchorPoint = Vector2.new(0.5, 0.5)
+	savedBadge.Position = UDim2.new(1, -3, 0, 3)
+	savedBadge.Size = UDim2.fromOffset(18, 18)
+	savedBadge.BackgroundTransparency = 0
+	savedBadge.BackgroundColor3 = Color3.fromHex("FFD84A")
+	savedBadge.TextColor3 = BLACK
+	savedBadge.ZIndex = 5
+	savedBadge.Visible = false
+	corner(savedBadge, 9)
+	local savedText = savedBadge:FindFirstChildOfClass("UIStroke")
+	if savedText then
+		savedText.Enabled = false
+	end
+	rimOf(savedBadge, 2, true)
+	local tap = Instance.new("TextButton")
+	tap.Name = "Tap"
+	tap.BackgroundTransparency = 1
+	tap.Text = ""
+	tap.Size = UDim2.fromScale(1, 1)
+	tap.ZIndex = 6
+	tap.Parent = slot
+
+	local picker = Instance.new("Frame")
+	picker.Name = "Picker"
+	-- (B, 2026-12-19, phone UI) placed by its top-left corner and sized by shape() (was AnchorPoint 1, 1 and AutomaticSize XY);
+	-- Active: a tap between its buttons stays on it (it was a tap on the world)
+	picker.AnchorPoint = Vector2.new(0, 0)
+	picker.Size = UDim2.fromOffset(0, 0)
+	picker.Active = true
+	picker.BackgroundColor3 = PLATE
+	picker.BackgroundTransparency = 0.15
+	picker.Visible = false
+	picker.ZIndex = 2
+	picker.Parent = rsGui
+	corner(picker, 12)
+	rimOf(picker, 2, true)
+	local pad = Instance.new("UIPadding")
+	pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 5), UDim.new(0, 5)
+	pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 5), UDim.new(0, 5)
+	pad.Parent = picker
+	local row = Instance.new("UIListLayout")
+	row.FillDirection = Enum.FillDirection.Horizontal
+	row.VerticalAlignment = Enum.VerticalAlignment.Center
+	row.SortOrder = Enum.SortOrder.LayoutOrder
+	row.Padding = UDim.new(0, 6)
+	row.Parent = picker
+	-- (B, 2026-12-19, phone UI) the item buttons in their own list (Items): side by side, or stacked in two rows (52 px since 12-20) where
+	-- the side-by-side picker has no clean spot (shape, placePicker); X stays right of them
+	local items = Instance.new("Frame")
+	items.Name = "Items"
+	items.BackgroundTransparency = 1
+	items.LayoutOrder = 1
+	items.ZIndex = 3
+	items.Parent = picker
+	local itemList = Instance.new("UIListLayout")
+	itemList.FillDirection = Enum.FillDirection.Horizontal
+	itemList.SortOrder = Enum.SortOrder.LayoutOrder
+	itemList.Padding = UDim.new(0, SPACE)
+	itemList.Parent = items
+
+	local buttons: { [string]: any } = {}
+	for i, it in ITEMS do
+		local b = Instance.new("TextButton")
+		b.Name = it.key
+		b.LayoutOrder = i
+		b.AutoButtonColor = false
+		b.Text = ""
+		b.Size = UDim2.fromOffset(100, 40)
+		b.BackgroundColor3 = GREEN
+		b.ZIndex = 3
+		b.Parent = items -- (B, 2026-12-19, phone UI) was picker
+		corner(b, 9)
+		rimOf(b, 2, true)
+		-- (B, 2026-12-20) the item's picture on the left (fillArt copies its PC slot's Icon into it)
+		local artBox = Instance.new("Frame")
+		artBox.Name = "Art"
+		artBox.BackgroundTransparency = 1
+		artBox.Size = UDim2.fromOffset(ART, ART)
+		artBox.Position = UDim2.fromOffset(4, (ROW_H - ART) / 2)
+		artBox.ZIndex = 4
+		artBox.Parent = b
+		local title = words("Title", 13, b)
+		title.Position = UDim2.fromOffset(ART + 8, 3)
+		title.Size = UDim2.new(1, -(ART + 12), 0, 18)
+		title.TextScaled = true -- (B, 2026-12-20) a long (translated) name shrinks to fit beside the picture
+		title.TextWrapped = false
+		local titleCap = Instance.new("UITextSizeConstraint")
+		titleCap.MaxTextSize = 13
+		titleCap.MinTextSize = 9
+		titleCap.Parent = title
+		local tagRow = Instance.new("Frame")
+		tagRow.Name = "Tag"
+		tagRow.BackgroundTransparency = 1
+		tagRow.Position = UDim2.fromOffset(ART + 6, 21)
+		tagRow.Size = UDim2.new(1, -(ART + 10), 0, 16)
+		tagRow.ZIndex = 4
+		tagRow.Parent = b
+		local tagList = Instance.new("UIListLayout")
+		tagList.FillDirection = Enum.FillDirection.Horizontal
+		tagList.HorizontalAlignment = Enum.HorizontalAlignment.Center
+		tagList.VerticalAlignment = Enum.VerticalAlignment.Center
+		tagList.SortOrder = Enum.SortOrder.LayoutOrder
+		tagList.Padding = UDim.new(0, 3)
+		tagList.Parent = tagRow
+		local robux = Instance.new("ImageLabel")
+		robux.Name = "Robux"
+		robux.BackgroundTransparency = 1
+		robux.Image = ROBUX_ICON
+		robux.Size = UDim2.fromOffset(14, 14)
+		robux.LayoutOrder = 1
+		robux.ZIndex = 4
+		robux.Parent = tagRow
+		local tagText = words("Text", 14, tagRow)
+		tagText.AutomaticSize = Enum.AutomaticSize.X
+		tagText.Size = UDim2.fromOffset(0, 16)
+		tagText.LayoutOrder = 2
+		buttons[it.key] = { Button = b, Title = title, Robux = robux, Tag = tagText, Gui = it.gui, Row = tagRow, Art = artBox } -- (B, 2026-12-19, phone UI) + Row; (B, 2026-12-20) + Art
+	end
+	local close = Instance.new("TextButton")
+	close.Name = "Close"
+	close.LayoutOrder = 3
+	close.AutoButtonColor = false
+	close.Size = UDim2.fromOffset(36, 40)
+	close.BackgroundColor3 = Color3.fromHex("2A1A44")
+	close.FontFace = FONT
+	close.Text = "X"
+	close.TextSize = 18
+	close.TextColor3 = WHITE
+	close.ZIndex = 3
+	close.Parent = picker
+	corner(close, 9)
+	rimOf(close, 2, true)
+
+	rsGui:SetAttribute("WindowOpen", windowOpen())
+	rsGui.Parent = playerGui
+
+	local open = false
+	local openedAt = 0
+	local function itemGui(name: string): Instance?
+		return playerGui:FindFirstChild(name)
+	end
+	local function at(g: Instance?, name: string): any
+		return if g then g:GetAttribute(name) else nil
+	end
+	local function covered(): boolean
+		return player:GetAttribute("ReviveCard") == true or player:GetAttribute("ResultsOpen") == true
+	end
+	local shownCount = 0 -- (B, 2026-12-19, phone UI) the items paintItems showed last (placePicker sizes the picker for them)
+	-- (B, 2026-12-20) an item's picture, copied from its PC slot: MaxToolClient's Slot.Stage.Icon is the gauntlet's ImageLabel
+	-- (its image follows), PiggyPopClient's the piggy's ViewportFrame (copied once, with its model and camera); greyed with
+	-- the button when it is off
+	local function fillArt(c: any, g: Instance?, off: boolean)
+		local slotFrame = g and g:FindFirstChild("Slot")
+		local stage = slotFrame and slotFrame:FindFirstChild("Stage")
+		local src = stage and stage:FindFirstChild("Icon")
+		local holder = c.Art :: Frame
+		local pic: any = holder:FindFirstChild("Pic")
+		if src and src:IsA("ImageLabel") then
+			if not (pic and pic:IsA("ImageLabel")) then
+				if pic then
+					pic:Destroy()
+				end
+				pic = Instance.new("ImageLabel")
+				pic.Name = "Pic"
+				pic.BackgroundTransparency = 1
+				pic.ScaleType = Enum.ScaleType.Fit
+				pic.Size = UDim2.fromScale(1, 1)
+				pic.ZIndex = 4
+				pic.Parent = holder
+			end
+			if pic.Image ~= src.Image then
+				pic.Image = src.Image
+			end
+		elseif src and src:IsA("ViewportFrame") and not (pic and pic:IsA("ViewportFrame")) then
+			if pic then
+				pic:Destroy()
+			end
+			pic = src:Clone()
+			pic.Name = "Pic"
+			pic.AnchorPoint = Vector2.new(0.5, 0.5)
+			pic.Position = UDim2.fromScale(0.5, 0.5)
+			pic.Size = UDim2.fromScale(1.15, 1.15)
+			pic.ZIndex = 4
+			pic.CurrentCamera = pic:FindFirstChildOfClass("Camera")
+			pic.Parent = holder
+		end
+		if pic and (pic:IsA("ImageLabel") or pic:IsA("ViewportFrame")) then
+			local t = if off then 0.45 else 0
+			if pic.ImageTransparency ~= t then
+				pic.ImageTransparency = t
+			end
+		end
+	end
+	-- the items the clients publish; the number shown
+	local function paintItems(): number
+		local count = 0
+		for _, it in ITEMS do
+			local c = buttons[it.key]
+			local g = itemGui(it.gui)
+			local show = at(g, "PhoneShow") == true
+			c.Button.Visible = show
+			if show then
+				count += 1
+				local off = at(g, "PhoneOff") == true
+				local buy = at(g, "PhoneRobux") == true
+				local timer = at(g, "PhoneTimer")
+				local live = at(g, "PhoneLit") == true or (typeof(timer) == "string" and timer ~= "")
+				c.Title.Text = tostring(at(g, "PhoneTitle") or "")
+				c.Tag.Text = tostring(at(g, "PhoneTag") or "")
+				c.Robux.Visible = buy
+				c.Button.BackgroundColor3 = if off then GREY elseif buy then GREEN elseif live then RED else GOLDEN
+				c.Button.BackgroundTransparency = if off then 0.25 else 0
+				local tc = if off then Color3.fromHex("B8B0C8") else WHITE
+				c.Title.TextColor3 = tc
+				c.Tag.TextColor3 = tc
+				pcall(fillArt, c, g, off) -- (B, 2026-12-20) the item's picture
+			end
+		end
+		shownCount = count -- (B, 2026-12-19, phone UI)
+		return count
+	end
+	-- (B, 2026-12-19, phone UI) the picker's two shapes: the items side by side, or stacked in two rows (132 x 52 px buttons since 12-20);
+	-- X right of them, as tall as they are. dims gives the picker's size (px), shape lays it out so
+	local function dims(stacked: boolean, n: number): (number, number)
+		local iw = if stacked then ITEM_W else n * ITEM_W + (n - 1) * SPACE
+		local ih = if stacked then n * STACK_H + (n - 1) * SPACE else ROW_H
+		return 2 * PAD + iw + SPACE + CLOSE_W, 2 * PAD + ih
+	end
+	local function shape(stacked: boolean, n: number)
+		local h = if stacked then STACK_H else ROW_H
+		local iw = if stacked then ITEM_W else n * ITEM_W + (n - 1) * SPACE
+		local ih = if stacked then n * h + (n - 1) * SPACE else h
+		itemList.FillDirection = if stacked then Enum.FillDirection.Vertical else Enum.FillDirection.Horizontal
+		items.Size = UDim2.fromOffset(iw, ih)
+		local top = math.floor((h - 38) / 2) -- (B, 2026-12-20) the title (18) and the price (16) centred beside the picture
+		for _, c in buttons do
+			c.Button.Size = UDim2.fromOffset(ITEM_W, h)
+			c.Art.Position = UDim2.fromOffset(4, math.floor((h - ART) / 2))
+			c.Title.Position = UDim2.fromOffset(ART + 8, top)
+			c.Row.Position = UDim2.fromOffset(ART + 6, top + 22)
+		end
+		close.Size = UDim2.fromOffset(CLOSE_W, ih)
+		local w, ph = dims(stacked, n)
+		picker.Size = UDim2.fromOffset(w, ph)
+	end
+	-- (B, 2026-12-19, phone UI) the HUD a tap goes to, as rects in this gui's (absolute) space: the heist rail, the token and bag
+	-- counters, the quest strip and the pass card (each while its gui is on and it shows), the FIRE / RELOAD spots (WH_TouchPad,
+	-- kept while hidden: FIRE comes with the weapon, maybe while the picker is open) and Roblox's jump button (TouchGui; with no
+	-- TouchGui yet, where Roblox puts it). TouchGui and WH_TouchPad have other insets (CoreUISafeInsets) than this gui: their rects
+	-- go in as read and, when it differs, also with their distance from their gui's bottom edge kept (PassAdvisor / TalentBadge:
+	-- AbsolutePosition across the two kinds of insets read ~45 px apart on a phone; both end at the safe bottom edge)
+	local AVOID = { { "UpgradeRail", "Root" }, { "HeistHud", "Currency" }, { "HeistHud", "Stats" }, { "WH_Quests", "Root" }, { "WH_PassCard", "Root" } }
+	local function shownIn(g: Instance, o: Instance, own: boolean): boolean
+		local a: Instance? = if own then o else o.Parent
+		while a and a ~= g do
+			if a:IsA("GuiObject") and not a.Visible then
+				return false
+			end
+			a = a.Parent
+		end
+		return a == g
+	end
+	local function addRect(list: { Rect }, g: ScreenGui, o: GuiObject)
+		local p, s = o.AbsolutePosition, o.AbsoluteSize
+		if s.X <= 0 or s.Y <= 0 then
+			return
+		end
+		table.insert(list, Rect.new(p, p + s))
+		if g.ScreenInsets ~= rsGui.ScreenInsets then
+			local gb = g.AbsolutePosition.Y + g.AbsoluteSize.Y
+			if g.ScreenInsets == Enum.ScreenInsets.None then
+				gb -= math.max(0, g.AbsoluteSize.Y - rsGui.AbsoluteSize.Y)
+			end
+			local y = rsGui.AbsolutePosition.Y + rsGui.AbsoluteSize.Y - (gb - p.Y)
+			if math.abs(y - p.Y) > 2 then
+				table.insert(list, Rect.new(p.X, y, p.X + s.X, y + s.Y))
+			end
+		end
+	end
+	local function avoidRects(): { Rect }
+		local list: { Rect } = {}
+		for _, it in AVOID do
+			local g = playerGui:FindFirstChild(it[1])
+			local o = g and g:FindFirstChild(it[2])
+			if g and g:IsA("ScreenGui") and g.Enabled and o and o:IsA("GuiObject") and shownIn(g, o, true) then
+				addRect(list, g, o)
+			end
+		end
+		local touchPad = playerGui:FindFirstChild("WH_TouchPad")
+		if touchPad and touchPad:IsA("ScreenGui") and touchPad.Enabled then
+			for _, name in { "Use", "Reload" } do
+				local o = touchPad:FindFirstChild(name)
+				if o and o:IsA("GuiObject") and shownIn(touchPad, o, false) then
+					addRect(list, touchPad, o)
+				end
+			end
+		end
+		local tg = playerGui:FindFirstChild("TouchGui")
+		local jb = tg and tg:FindFirstChild("JumpButton", true)
+		if tg and tg:IsA("ScreenGui") and jb and jb:IsA("GuiObject") then
+			if tg.Enabled and shownIn(tg, jb, false) then
+				addRect(list, tg, jb)
+			end
+		else
+			local size, origin = rsGui.AbsoluteSize, rsGui.AbsolutePosition
+			local small = math.min(size.X, size.Y) <= 500
+			local js = if small then 70 else 120
+			local at = origin + Vector2.new(size.X - (if small then 95 else 170), size.Y - (if small then 90 else 210))
+			table.insert(list, Rect.new(at, at + Vector2.new(js, js)))
+		end
+		return list
+	end
+	-- (B, 2026-12-19, phone UI; round-3 tester at 780 x 360: right-aligned to the slot it lay over the token counter and 11 px of
+	-- the rail's SETTINGS tile, which drew over it and took its taps) where the picker goes: above the hotbar (its bottom edge at
+	-- least 6 px over the slot / tool slot), EDGE px inside the screen, CLEAR px from every rect of avoidRects. Of the spots that
+	-- cover none, the one nearest the slot's top centre; on a tie the one whose left edge is the slot's (extending right). The
+	-- spots tried: the slot's edges, the screen's and every rect's sides. Side by side first; with no clean spot left, stacked
+	-- (two 52 px rows); with none either, the stacked spot that covers the least
+	local function placePicker()
+		local size, origin = rsGui.AbsoluteSize, rsGui.AbsolutePosition
+		if size.X <= 0 or size.Y <= 0 then
+			return
+		end
+		local n = math.max(1, shownCount)
+		local p = slot.Position
+		local slotL = origin.X + size.X / 2 + p.X.Offset - RS / 2
+		local slotT = origin.Y + size.Y + p.Y.Offset - RS
+		local cx = slotL + RS / 2
+		-- (B, 2026-12-19, phone icons) the tool slot's height at HeistHud's HotbarScale (a phone's smaller slot), else the HUD's scale
+		local hs = hud and hud:GetAttribute("HotbarScale")
+		local base = origin.Y + size.Y + math.min(p.Y.Offset - RS, -16 - 104 * (if typeof(hs) == "number" and hs > 0 then hs else Device.hudScale())) - 6
+		local x0, y0, x1 = origin.X + EDGE, origin.Y + EDGE, origin.X + size.X - EDGE
+		local avoid = avoidRects()
+		local function covers(ax: number, ay: number, bx: number, by: number): number
+			local area = 0
+			for _, r in avoid do
+				local ox = math.min(bx, r.Max.X + CLEAR) - math.max(ax, r.Min.X - CLEAR)
+				local oy = math.min(by, r.Max.Y + CLEAR) - math.max(ay, r.Min.Y - CLEAR)
+				if ox > 0 and oy > 0 then
+					area += ox * oy
+				end
+			end
+			return area
+		end
+		local best: { [string]: any }? = nil
+		local least: { [string]: any }? = nil
+		for _, stacked in { false, true } do
+			local w, h = dims(stacked, n)
+			local xs: { number } = { slotL, slotL + RS - w, x0, x1 - w }
+			local ys: { number } = { base, y0 + h }
+			for _, r in avoid do
+				table.insert(xs, r.Max.X + CLEAR)
+				table.insert(xs, r.Min.X - CLEAR - w)
+				table.insert(ys, r.Min.Y - CLEAR)
+				table.insert(ys, r.Max.Y + CLEAR + h)
+			end
+			for _, x in xs do
+				for _, yb in ys do
+					local y = yb - h
+					if x >= x0 - 0.01 and x + w <= x1 + 0.01 and y >= y0 - 0.01 and yb <= base + 0.01 then
+						local dx = math.max(x - cx, 0, cx - (x + w))
+						local dy = math.max(slotT - yb, 0)
+						local score = math.sqrt(dx * dx + dy * dy) + 0.1 * math.abs(x - slotL)
+						local cover = covers(x, y, x + w, yb)
+						if cover <= 0 then
+							if not best or score < best.score then
+								best = { x = x, y = y, stacked = stacked, score = score }
+							end
+						elseif stacked and (not least or cover < least.cover or (cover == least.cover and score < least.score)) then
+							least = { x = x, y = y, stacked = stacked, score = score, cover = cover }
+						end
+					end
+				end
+			end
+			if best then
+				break
+			end
+		end
+		local pick = best or least
+		if not pick then -- (a screen too small for any: on the slot's left edge, kept inside)
+			local sw, sh = dims(true, n)
+			pick = { x = math.clamp(slotL, x0, math.max(x0, x1 - sw)), y = base - sh, stacked = true }
+		end
+		local chosen = pick :: { [string]: any }
+		shape(chosen.stacked, n)
+		picker.Position = UDim2.fromOffset(math.floor(chosen.x - origin.X + 0.5), math.floor(chosen.y - origin.Y + 0.5))
+	end
+	local function setOpen(v: boolean)
+		local want = v and slot.Visible and rsGui.Enabled and rsGui:GetAttribute("WindowOpen") ~= true
+		open = want
+		-- (B, 2026-12-19, phone UI) the HUD around it reads the open picker (WH_TalentBadge hides its chip while it is open)
+		local flag: boolean? = if want then true else nil
+		if player:GetAttribute("RobuxPickerOpen") ~= flag then
+			player:SetAttribute("RobuxPickerOpen", flag)
+		end
+		-- (B, 2026-12-19, phone UI) over the heist rail while open (its SETTINGS tile drew over the picker and took its taps)
+		local order = if want then PICKER_ORDER else BASE_ORDER
+		if rsGui.DisplayOrder ~= order then
+			rsGui.DisplayOrder = order
+		end
+		if want then
+			openedAt = os.clock()
+			paintItems()
+			picker.Visible = true
+			placePicker()
+			task.defer(placePicker) -- (the HUD it avoids may still move this frame)
+		else
+			picker.Visible = false
+		end
+	end
+	local function mustClose(): boolean
+		if not slot.Visible or not rsGui.Enabled or not phone() or rsGui:GetAttribute("WindowOpen") == true then
+			return true
+		end
+		if inMenu() or player:GetAttribute("Downed") == true or player:GetAttribute("InGame") ~= true or player:GetAttribute("InLobby") == true then
+			return true
+		end
+		local loop = ReplicatedStorage:FindFirstChild("LoopState")
+		if (loop and loop:GetAttribute("Completed") == true) or (camera and camera.CameraType == Enum.CameraType.Scriptable) then
+			return true
+		end
+		return os.clock() - openedAt > IDLE
+	end
+
+	local wasShown = false
+	local function paint()
+		local mg, pgg = itemGui("WH_MaxTool"), itemGui("WH_PiggyPop")
+		local maxShow, piggyShow = at(mg, "PhoneShow") == true, at(pgg, "PhoneShow") == true
+		local show = phone() and (maxShow or piggyShow)
+		rsGui.Enabled = not covered()
+		tap.Visible = rsGui:GetAttribute("WindowOpen") ~= true
+		if slot.Visible ~= show then
+			slot.Visible = show
+			if show and not wasShown then
+				slotPop.Scale = 0.8
+				TweenService:Create(slotPop, TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+			end
+			wasShown = show
+			layout()
+		end
+		local timer = if maxShow then at(mg, "PhoneTimer") else nil
+		local running = typeof(timer) == "string" and timer ~= ""
+		face.Visible = running
+		robuxIcon.Visible = not running
+		if running then
+			face.Text = "MAX\n" .. timer
+		end
+		slot.BackgroundColor3 = if running then RED else GREEN
+		local lit = (maxShow and at(mg, "PhoneLit") == true) or (piggyShow and at(pgg, "PhoneLit") == true)
+		rim.Color = if lit then GOLD else BLACK
+		local saved = (if maxShow then tonumber(at(mg, "PhoneSaved")) or 0 else 0) + (if piggyShow then tonumber(at(pgg, "PhoneSaved")) or 0 else 0)
+		savedBadge.Visible = saved > 0 and not running
+		savedBadge.Text = tostring(saved)
+		if open then
+			if mustClose() or paintItems() == 0 then
+				setOpen(false)
+			else
+				placePicker()
+			end
+		end
+	end
+	local queued = false
+	local function queue()
+		if not queued then
+			queued = true
+			task.defer(function()
+				queued = false
+				paint()
+			end)
+		end
+	end
+
+	local Folk: any = nil
+	tap.Activated:Connect(function()
+		if open then
+			setOpen(false) -- (the slot again: closed)
+			return
+		end
+		if not slot.Visible or inMenu() then
+			return
+		end
+		if not Folk then
+			local ok, m = pcall(require, ReplicatedStorage:WaitForChild("FolkStudUI"))
+			Folk = if ok then m else false
+		end
+		if Folk then
+			pcall(Folk.cue, "Click")
+		end
+		setOpen(true)
+	end)
+	for _, c in buttons do
+		c.Button.Activated:Connect(function()
+			if not open then
+				return
+			end
+			local g = itemGui(c.Gui)
+			local ev = g and g:FindFirstChild("PhonePress")
+			setOpen(false)
+			if ev and ev:IsA("BindableEvent") then
+				ev:Fire() -- the client's own press (MaxToolClient / PiggyPopClient)
+			end
+		end)
+	end
+	close.Activated:Connect(function()
+		setOpen(false)
+	end)
+	-- a tap on the world (no GUI took it) closes it
+	UserInputService.InputBegan:Connect(function(input, processed)
+		if open and not processed and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1) then
+			setOpen(false)
+		end
+	end)
+
+	local function watchItem(g: Instance)
+		if g.Name == "WH_MaxTool" or g.Name == "WH_PiggyPop" then
+			g.AttributeChanged:Connect(function(name: string)
+				if string.sub(name, 1, 5) == "Phone" then
+					queue()
+				end
+			end)
+			queue()
+		end
+	end
+	for _, g in playerGui:GetChildren() do
+		watchItem(g)
+	end
+	playerGui.ChildAdded:Connect(watchItem)
+	rsGui:GetAttributeChangedSignal("WindowOpen"):Connect(queue)
+	for _, name in { "ReviveCard", "ResultsOpen", "Downed", "InMenu", "InCutscene", "InRackView", "InGame", "InLobby" } do
+		player:GetAttributeChangedSignal(name):Connect(queue)
+	end
+	Device.Changed:Connect(queue)
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout) -- (the row's shift reads the screen)
+	task.spawn(function()
+		while true do
+			task.wait(0.25)
+			if open and mustClose() then
+				setOpen(false)
+			elseif open then
+				placePicker() -- (B, 2026-12-19, phone UI) the HUD it avoids may have moved
+			end
+		end
+	end)
+	paint()
+end)()
 
 ----------------------------------------------------------------------------------------------------
 -- The ARMORY rack: per-player prompt texts and turning display models
@@ -1646,6 +2751,12 @@ local function formatNumber(n: number): string
 end
 
 local casino = workspace:WaitForChild("Casino", 30)
+-- Black Market gear (Agent B, 2026-11-20, record B-2026-11-20-black-market-gear): the player attribute Gear lists the
+-- items this account unlocked with gems ("JackpotGauntlet,RoyalFlush"); a locked one's pad says "Black Market"
+local function gearUnlocked(id: string): boolean
+	local text = player:GetAttribute("Gear")
+	return typeof(text) == "string" and table.find(string.split(text, ","), id) ~= nil
+end
 local function refreshRack()
 	local rack = casino and casino:FindFirstChild("ArmoryRack")
 	if not rack then
@@ -1658,18 +2769,36 @@ local function refreshRack()
 			local id = d:GetAttribute("WeaponId")
 			local def = if typeof(id) == "string" then WeaponConfig.ById[id] else nil
 			if def then
+				-- every weapon after the one before it (B, 2026-11-21: bought in order, like the tools)
+				local before = WeaponConfig.Weapons[def.Number - 1]
 				if owned[def.Id] then
 					d.ActionText = if sel == def.Id and isOut() then "Equipped" else "Equip"
+				elseif def.BlackMarket and not gearUnlocked(def.Id) then
+					d.ActionText = "Black Market"
+				elseif before and not owned[before.Id] then
+					d.ActionText = "Locked"
 				else
-					d.ActionText = string.format("Buy: %s tokens", formatNumber(def.Cost))
+					d.ActionText = string.format("Buy: %s tokens", formatNumber((require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("ShopPrice")) :: any).For(Players.LocalPlayer, def.Cost))) -- VIP: 20% off (B, 2026-11-21)
 				end
 			end
 		end
 	end
 end
-for _, name in { "Weapon", "WeaponsOwned", "WeaponOut" } do
+for _, name in { "Weapon", "WeaponsOwned", "WeaponOut", "Gear" } do
 	player:GetAttributeChangedSignal(name):Connect(refreshRack)
 end
+-- drawing or putting away the weapon sounds (Agent A, 2026-11-22): a whoosh, higher out, lower away (Pro Sound Effects,
+-- the intro's swing whoosh)
+player:GetAttributeChangedSignal("WeaponOut"):Connect(function()
+	if player:GetAttribute("InGame") == true then
+		local drawn = player:GetAttribute("WeaponOut") == true
+		Feedback.playId("rbxassetid://9120972444", 0.24, if drawn then 1.25 else 0.9, 0.02)
+	end
+end)
+-- Economy v5 (Agent A, 2026-11-16): prices follow the crew's price factor (def.Cost), set at the first PLAY
+require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Economy")).OnPrices(function()
+	refreshRack()
+end)
 if casino then
 	casino.DescendantAdded:Connect(function(d)
 		if d:IsA("ProximityPrompt") and d:GetAttribute("Action") == "ArmoryRack" then
@@ -1679,36 +2808,51 @@ if casino then
 end
 refreshRack()
 
-local displays: { [Model]: { Base: CFrame, Centre: Vector3 } } = {}
-local displayScan = 0
-local function stepDisplays(now: number)
-	if now >= displayScan then
-		displayScan = now + 2
-		local rack = casino and casino:FindFirstChild("ArmoryRack")
-		if rack then
-			for _, pad in rack:GetChildren() do
-				local m = pad:FindFirstChild("DisplayModel")
-				if m and m:IsA("Model") and not displays[m] then
-					local cf = m:GetBoundingBox()
-					displays[m] = { Base = m:GetPivot(), Centre = cf.Position }
-				end
-			end
-		end
-	end
-	local camPos = camera.CFrame.Position
-	for m, d in displays do
-		if not m.Parent then
-			displays[m] = nil
-		elseif (d.Centre - camPos).Magnitude < 90 then
-			local spin = CFrame.new(d.Centre) * CFrame.Angles(0, now * 0.9, 0) * CFrame.new(-d.Centre)
-			m:PivotTo(spin * d.Base)
-		end
-	end
-end
+-- the armory displays turn in StarterPlayerScripts.RackDisplay (Agent A, 2026-11-24, record A-2026-11-24-rack-display-spin):
+-- turned here as whole models, a part that streamed in later stayed behind and the weapon came apart
 
 ----------------------------------------------------------------------------------------------------
 -- Own viewmodel placement + hiding the third-person weapon and arm locally
 ----------------------------------------------------------------------------------------------------
+
+-- The first-person hand on the weapon (B, 2026-11-21, record B-2026-11-21-first-person-hands; user: "aggiungi la mano anche
+-- con le animazioni delle armi"): ToolController's HandRig, smaller (HandGrips.WeaponScale), on the weapon's grip
+-- (HandGrips.Weapons). It follows the viewmodel through every motion (equip, twirl, swing, recoil, reload); the fingers
+-- tighten on a swing and a shot and flick open when a card is thrown.
+local HandRig = require(script.Parent:WaitForChild("ToolController"):WaitForChild("HandRig")) :: any
+local HandGrips = require(script.Parent:WaitForChild("ToolController"):WaitForChild("HandGrips")) :: any
+local weaponHand: any = nil
+local weaponHandAt = os.clock()
+local function stepWeaponHand(def: WeaponConfig.WeaponDef?, pivot: CFrame?, now: number)
+	local dt = math.clamp(now - weaponHandAt, 0, 0.1)
+	weaponHandAt = now
+	local g = if def and pivot then HandGrips.Weapons[def.Id] else nil
+	if not def or not pivot or not g then
+		if weaponHand and weaponHand.Model.Parent then
+			HandRig.hide(weaponHand, camera)
+		end
+		return
+	end
+	if not weaponHand or not weaponHand.Model.Parent then
+		weaponHand = HandRig.new(1, camera, HandGrips.WeaponScale * HandGrips.WeaponBoost)
+	end
+	local pose = g.Pose
+	local tk = now - viewKickAt
+	if def.Thrown == "Card" then
+		if tk >= 0 and tk < 0.16 then
+			pose = "Toss" -- the card leaves the fingers
+		end
+	elseif tk >= 0 and tk < 0.09 then
+		pose = "Fist" -- the shot: the fingers squeeze
+	end
+	local ts = (now - viewSwingAt) / viewSwingDur
+	if ts >= 0 and ts < 1 then
+		pose = "Fist"
+	end
+	local e = g.Elbow or HandGrips.Elbow
+	local kb = HandGrips.WeaponBoost
+	HandRig.update(weaponHand, pivot * HandGrips.scaled(g.CF, kb), HandRig.Poses[pose], (camera.CFrame * CFrame.new(e)).Position, dt, 26, (g.Length or 1.6) * kb)
+end
 
 local armHidden = false
 local function setArmHidden(character: Model?, hide: boolean)
@@ -1805,8 +2949,12 @@ local function stepView(now: number)
 				PistolFX.update(viewRig, now) -- the timeline first: viewAnim reads its pose
 			end
 			m:PivotTo(camera.CFrame * (VIEW_OFFSET[d.Id] or CFrame.new(0.8, -0.7, -1.4)) * bob * viewAnim(d, now))
+			stepWeaponHand(d, m:GetPivot(), now) -- the hand that holds it
 			if viewRig then
 				PistolFX.apply(viewRig, now) -- slide, trigger, magazine, stripes, reels, light
+			end
+			if flushRig then
+				FlushFX.step(flushRig) -- the Royal Flush's clips
 			end
 			if #fanParts > 0 and m.PrimaryPart then
 				-- the card fan: cards left = rounds left; reload folds the fan, shuffles and fans out a full hand;
@@ -1850,6 +2998,7 @@ local function stepView(now: number)
 		setArmHidden(character, true)
 		armHidden = true
 	else
+		stepWeaponHand(nil, nil, now)
 		if viewModel then
 			clearView()
 		end
@@ -1896,7 +3045,6 @@ RunService.RenderStepped:Connect(function(dt)
 		heldScan = now + 0.5
 		scanHeld()
 	end
-	stepDisplays(now)
 	-- the AR keeps firing while held
 	if holdingAttack and isOut() then
 		local def = selectedDef()

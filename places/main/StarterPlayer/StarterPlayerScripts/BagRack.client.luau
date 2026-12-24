@@ -1,38 +1,34 @@
 --!strict
 -- BagRack (Agent A, 2026-11-14): the BAG zone rack on this client, like the TOOLS rack part of B's ToolController:
--- per-player prompt texts (Buy / Equip / Equipped), the display models turning slowly while they could be seen, and
--- the purchase effect (a ring of dots and the coin cascade) when this player buys a bag there.
--- StreamingEnabled: prompts and displays are found by tag (BagRackPrompt, BagRackDisplay, set by BagService) as they
--- stream in and dropped when they stream out; a display's rest pivot is noted the first time it is seen.
+-- the display models turning slowly while they could be seen, and the purchase effect (a ring of dots and the coin
+-- cascade) when this player buys a bag.
+-- Per-player prompt texts (Buy / Equip / Equipped / Locked): A (user 2026-11-17) had the prompts open a BAGS window
+-- instead; B (user 2026-11-17: "Sì, anche le borse") put the buy / equip at the pad back, with "Locked" for a bag whose
+-- previous bag is not owned (LoopState keeps that order rule). RackShop still darkens the locked bags.
+-- StreamingEnabled: displays are found by tag (BagRackDisplay, set by BagService) as they stream in and dropped when
+-- they stream out; a display's rest pivot is noted the first time it is seen.
+-- (2026-11-24, record A-2026-11-24-rack-display-spin) The displays turn in StarterPlayerScripts.RackDisplay now (turned
+-- here as whole models, a bag could come apart); this script keeps the prompt texts and the purchase effect.
 
 local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
-local ProximityPromptService = game:GetService("ProximityPromptService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+-- random pitch 0.92-1.08 on every play (Agent A, 2026-11-21, user: "never make the same action boring")
+local Feedback = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Feedback"))
+-- (B, 2026-12-18, record B-2026-12-18-rack-viewer; user: "rimuovere zona bag e i bag stessi") ReleaseFlags.RackV2: no bags,
+-- so no bag prompt texts and no bag purchase effect. Off (live today): all as before.
+if (require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("ReleaseFlags")) :: any).RackV2 == true then
+	return
+end
 local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
-
-local LoopConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("LoopConfig"))
 
 local player = Players.LocalPlayer
 local sounds = ReplicatedStorage:WaitForChild("Assets"):WaitForChild("Sounds")
 
-local RACK_CENTRE = Vector3.new(-107, 3, 8)
-local SPIN_RANGE = 90 -- studs from the rack; farther away the displays stay still
-local DISPLAY_RADIUS = 1.8 -- room a turning bag takes around its centre (in-view test)
 local BAG_COLOR = Color3.fromRGB(255, 79, 210)
 
-local bagDefs: { [string]: any } = {}
-for _, def in LoopConfig.Bags do
-	bagDefs[def.Id] = def
-end
-
-local function formatNumber(n: number): string
-	local s = tostring(math.floor(n))
-	return (s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
-end
-
--- the bags this player owns (attribute BagsOwned "Id:level,...") and the equipped one (BagId)
+-- the bags this player owns (attribute BagsOwned "Id:level,...")
 local function ownedBags(): { [string]: boolean }
 	local owned: { [string]: boolean } = {}
 	local text = player:GetAttribute("BagsOwned")
@@ -43,15 +39,35 @@ local function ownedBags(): { [string]: boolean }
 	end
 	return owned
 end
+
+----------------------------------------------------------------------------------------------------
+-- Prompts: this player's texts (B, 2026-11-17: back, as before the BAGS window)
+----------------------------------------------------------------------------------------------------
+
+local LoopConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("LoopConfig"))
+local bagDefs: { [string]: any } = {}
+local bagIndex: { [string]: number } = {}
+for i, def in LoopConfig.Bags do
+	bagDefs[def.Id] = def
+	bagIndex[def.Id] = i
+end
+local function formatNumber(n: number): string
+	local s = tostring(math.floor(n))
+	return (s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
+end
 local function equippedBag(): string
 	local id = player:GetAttribute("BagId")
+	if id == "" then
+		return "" -- no bag yet (tutorial, 2026-11-18)
+	end
 	return if typeof(id) == "string" and bagDefs[id] then id else LoopConfig.DefaultBag
 end
-
-----------------------------------------------------------------------------------------------------
--- Prompts: this player's texts
-----------------------------------------------------------------------------------------------------
-
+-- Black Market gear (Agent B, 2026-11-20, record B-2026-11-20-black-market-gear): the player attribute Gear lists the
+-- items this account unlocked with gems ("JackpotGauntlet,RoyalFlush"); a locked one's pad says "Black Market"
+local function gearUnlocked(id: string): boolean
+	local text = player:GetAttribute("Gear")
+	return typeof(text) == "string" and table.find(string.split(text, ","), id) ~= nil
+end
 local prompts: { [ProximityPrompt]: boolean } = {}
 local function setPromptText(prompt: ProximityPrompt, owned: { [string]: boolean }, equipped: string)
 	local id = prompt:GetAttribute("BagId")
@@ -59,12 +75,17 @@ local function setPromptText(prompt: ProximityPrompt, owned: { [string]: boolean
 	if not def then
 		return
 	end
+	local before = LoopConfig.Bags[(bagIndex[def.Id] or 1) - 1]
 	if def.Id == equipped then
 		prompt.ActionText = "Equipped"
 	elseif owned[def.Id] or def.Cost <= 0 then
 		prompt.ActionText = "Equip"
+	elseif def.BlackMarket and not gearUnlocked(def.Id) then
+		prompt.ActionText = "Black Market"
+	elseif before and not owned[before.Id] and before.Cost > 0 then
+		prompt.ActionText = "Locked"
 	else
-		prompt.ActionText = "Buy: " .. formatNumber(def.Cost) .. " tokens"
+		prompt.ActionText = "Buy: " .. formatNumber((require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("ShopPrice")) :: any).For(Players.LocalPlayer, def.Cost)) .. " tokens" -- VIP: 20% off (B, 2026-11-21)
 	end
 end
 local function refreshPrompts()
@@ -89,67 +110,11 @@ for _, inst in CollectionService:GetTagged("BagRackPrompt") do
 	addPrompt(inst)
 end
 player:GetAttributeChangedSignal("BagId"):Connect(refreshPrompts)
-
-----------------------------------------------------------------------------------------------------
--- Displays: turning slowly (the TOOLS rack's motion), only in view and near the rack
-----------------------------------------------------------------------------------------------------
-
-type Display = { Base: CFrame, Centre: Vector3, Phase: number }
-local displays: { [Model]: Display } = {}
-local restPivot: { [Model]: CFrame } = setmetatable({}, { __mode = "k" }) :: any
-local function addDisplay(inst: Instance)
-	if not inst:IsA("Model") then
-		return
-	end
-	local pad = inst.Parent
-	local spot = if pad then pad:FindFirstChild("Display", true) else nil
-	local rest = restPivot[inst] or inst:GetPivot()
-	restPivot[inst] = rest
-	displays[inst] = {
-		Base = rest,
-		-- BagService centres each bag on its pad's display point
-		Centre = if spot and spot:IsA("Attachment") then spot.WorldPosition else rest.Position,
-		Phase = if pad then tonumber(pad.Name:match("%d+")) or 0 else 0,
-	}
-end
-CollectionService:GetInstanceAddedSignal("BagRackDisplay"):Connect(addDisplay)
-CollectionService:GetInstanceRemovedSignal("BagRackDisplay"):Connect(function(inst)
-	if inst:IsA("Model") then
-		displays[inst] = nil
-	end
-end)
-for _, inst in CollectionService:GetTagged("BagRackDisplay") do
-	addDisplay(inst)
-end
-
-local spinT = 0
-RunService.RenderStepped:Connect(function(dt)
-	if next(displays) == nil then
-		return
-	end
-	local character = player.Character
-	local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
-	if not root or not root:IsA("BasePart") or (root.Position - RACK_CENTRE).Magnitude > SPIN_RANGE then
-		return
-	end
-	spinT += dt
-	-- a display out of the camera's view is not moved; its angle keeps counting
-	local camera = workspace.CurrentCamera
-	local camCF = camera.CFrame
-	local look = camCF.LookVector
-	local viewport = camera.ViewportSize
-	local aspect = if viewport.Y > 0 then viewport.X / viewport.Y else 16 / 9
-	local halfDiagonal = math.atan(math.tan(math.rad(camera.FieldOfView) / 2) * math.sqrt(1 + aspect * aspect))
-	for model, r in displays do
-		local toCentre = r.Centre - camCF.Position
-		local d = toCentre.Magnitude
-		local limit = if d > DISPLAY_RADIUS then halfDiagonal + math.asin(DISPLAY_RADIUS / d) else math.pi
-		local inView = limit >= math.pi or look:Dot(toCentre) >= d * math.cos(limit)
-		if inView and model.Parent then
-			local spin = CFrame.new(r.Centre) * CFrame.Angles(0, spinT * 0.8 + r.Phase, 0) * CFrame.new(r.Centre):Inverse()
-			model:PivotTo(spin * r.Base + Vector3.new(0, math.sin(spinT * 2 + r.Phase) * 0.12, 0))
-		end
-	end
+player:GetAttributeChangedSignal("BagsOwned"):Connect(refreshPrompts)
+player:GetAttributeChangedSignal("Gear"):Connect(refreshPrompts)
+-- Economy v5 (2026-11-16): prices follow the crew's price factor, set at the first PLAY
+require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Economy")).OnPrices(function()
+	refreshPrompts()
 end)
 
 ----------------------------------------------------------------------------------------------------
@@ -205,6 +170,7 @@ local function celebrate()
 		local sound = Instance.new("Sound")
 		sound.SoundId = cascade.SoundId
 		sound.Volume = 0.6
+		sound.PlaybackSpeed = Feedback.pitch()
 		local group = SoundService:FindFirstChild("SFX")
 		if group and group:IsA("SoundGroup") then
 			sound.SoundGroup = group
@@ -222,22 +188,20 @@ local function celebrate()
 	end
 end
 
--- a buy is shown only when the bag this player asked for at the rack turns up in BagsOwned (not when data loads)
-local pendingBuy: { Id: string, At: number }? = nil
-ProximityPromptService.PromptTriggered:Connect(function(prompt, who)
-	if who ~= player or prompt:GetAttribute("Action") ~= "BagRack" then
+-- A buy is shown when a bag that was not owned turns up in BagsOwned (since 2026-11-17 bags are bought in the BAGS
+-- window, StarterPlayerScripts.RackShop). The attribute's first value (data load) only sets the baseline.
+local known: { [string]: boolean }? = if player:GetAttribute("BagsOwned") ~= nil then ownedBags() else nil
+player:GetAttributeChangedSignal("BagsOwned"):Connect(function()
+	local now = ownedBags()
+	local before = known
+	known = now
+	if not before then
 		return
 	end
-	local id = prompt:GetAttribute("BagId")
-	if typeof(id) == "string" and not ownedBags()[id] then
-		pendingBuy = { Id = id, At = os.clock() }
-	end
-end)
-player:GetAttributeChangedSignal("BagsOwned"):Connect(function()
-	refreshPrompts()
-	local buy = pendingBuy
-	if buy and os.clock() - buy.At < 3 and ownedBags()[buy.Id] then
-		pendingBuy = nil
-		celebrate()
+	for id in now do
+		if not before[id] then
+			celebrate()
+			break
+		end
 	end
 end)

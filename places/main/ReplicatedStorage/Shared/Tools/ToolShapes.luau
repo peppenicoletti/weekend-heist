@@ -6,14 +6,20 @@
 -- The math is Agent B's ToolSystem.selectArea, moved here unchanged. It returns the parts instead of their slot ids,
 -- and ties in the score are broken by slot id, so both sides order them the same way.
 
+local Economy = require(script.Parent.Parent:WaitForChild("Economy"))
+
 local ToolShapes = {}
 
 -- grabbable items (attribute Grabbable, a numeric Slot) whose bounds touch the ball; anyState: every item with a Slot,
 -- grabbable or not (the server checks a client's predicted picks against the whole shape, Agent A 2026-11-13)
-function ToolShapes.GrabbableIn(centre: Vector3, radius: number, overlap: OverlapParams, anyState: boolean?): { BasePart }
+-- lift (Economy v5, 2026-11-16): the largest cash pack the tool takes (the stat Lift); bigger packs are left out, so the
+-- client never shows them flying (the server's VaultSystem checks it again). Not applied with anyState.
+function ToolShapes.GrabbableIn(centre: Vector3, radius: number, overlap: OverlapParams, anyState: boolean?, lift: number?): { BasePart }
 	local list = {}
 	for _, p in workspace:GetPartBoundsInRadius(centre, radius, overlap) do
-		if (anyState or p:GetAttribute("Grabbable") == true) and typeof(p:GetAttribute("Slot")) == "number" then
+		if (anyState or (p:GetAttribute("Grabbable") == true and (not lift or Economy.LiftOfPart(p) <= lift)))
+			and typeof(p:GetAttribute("Slot")) == "number"
+		then
 			table.insert(list, p)
 		end
 	end
@@ -38,6 +44,13 @@ local function ordered(picks: { Pick }): { BasePart }
 		parts[i] = p.Part
 	end
 	return parts
+end
+
+-- (B, 2026-12-05) the rake's strip, looking up: how much its band rises per stud ahead (tan of the aim's pitch, from 0
+-- looking level or down to STRIP_TILT); ToolController draws the rake marks on the same slope
+local STRIP_TILT = math.rad(35)
+function ToolShapes.StripRise(aim: Vector3): number
+	return math.tan(math.clamp(math.asin(math.clamp(aim.Y, -1, 1)), 0, STRIP_TILT))
 end
 
 -- The parts a shape covers (best first) and, for aimed shapes, the point on the pile.
@@ -83,12 +96,20 @@ function ToolShapes.Select(shape: string, s: { [string]: number }, eye: Vector3,
 		flat = flat.Unit
 		local frame = CFrame.lookAt(eye, eye + flat)
 		local len, halfW, down, up = s.Reach, s.Width / 2, s.Down, s.Up
-		local centre = eye + flat * (len / 2) + Vector3.new(0, (up - down) / 2, 0)
-		for _, p in ToolShapes.GrabbableIn(centre, math.sqrt((len / 2) ^ 2 + halfW ^ 2 + ((up + down) / 2) ^ 2), overlap, anyState) do
+		-- (B, 2026-12-05, record B-2026-12-05-five-item-list; user: the rake looks right raking down the pile, wrong looking up
+		-- it) the items nearest the aim line come first, so the cash leaves the pile where the rake's tines go (was: the
+		-- nearest to the feet, which looking up 25 degrees were 32 of 33 under the view); and looking up, the band rises
+		-- with the aim (StripRise, up to STRIP_TILT) over the slope the rake reaches for. Looking level or down: the same band.
+		local rise = ToolShapes.StripRise(aim)
+		local centre = eye + flat * (len / 2) + Vector3.new(0, (up - down) / 2 + rise * len / 2, 0)
+		local radius = math.sqrt((len / 2) ^ 2 + halfW ^ 2 + ((up + down) / 2 + rise * len / 2) ^ 2)
+		for _, p in ToolShapes.GrabbableIn(centre, radius, overlap, anyState) do
 			local l = frame:PointToObjectSpace(p.Position)
 			local f = -l.Z
-			if f >= 0 and f <= len and math.abs(l.X) <= halfW and l.Y >= -down and l.Y <= up then
-				table.insert(picks, pick(p, f))
+			local y = l.Y - rise * f
+			if f >= 0 and f <= len and math.abs(l.X) <= halfW and y >= -down and y <= up then
+				local v = p.Position - eye
+				table.insert(picks, pick(p, (v - aim * math.max(0, v:Dot(aim))).Magnitude))
 			end
 		end
 		return ordered(picks), nil

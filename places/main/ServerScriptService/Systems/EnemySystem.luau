@@ -24,11 +24,17 @@
 --   * Damage comes from WeaponSystem (EnemySystem.Damage / FromPart / MeleeTarget). Model attributes for the clients:
 --     WH_Enemy (kind), Health, MaxHealth, Dead, Enraged; the sack part LootSack has attribute Money.
 --   * EventFx to clients: ("WindUp", model), ("Swing", model, hit), ("Steal", model, player, money), ("EnemyHit", model,
---     amount), ("KO", model), ("Telegraph", data), ("Slam", center, radius), ("ChargeUp", model), ("Charge", model),
+--     amount), ("KO", model, hitDir?), ("Telegraph", data), ("Slam", center, radius), ("ChargeUp", model), ("Charge", model),
 --     ("Enrage", model), ("Spawn", model, kind), ("FireUp", model, center, radius, lead, duration), ("Stun", model, time).
+--   * Entrances (A, 2026-11-17, record A-2026-11-17-events-balance-cutscenes; see "entrances" below): with an Entry the
+--     enemies of an event all come through ONE GUARD ACCESS door, which bursts (door attributes BreachKind / BreachAt, drawn
+--     by the clients' EventCutscenes), and they do nothing to the players until the entrance cutscene has ended. The
+--     juggernaut runs through the door, plays its Roar act and sprints down the room. Enemy parts are in the collision
+--     group WH_Enemy, which does not collide with the door parts (WH_GuardDoor): players still cannot walk through.
 
 local Players = game:GetService("Players")
 local PathfindingService = game:GetService("PathfindingService")
+local PhysicsService = game:GetService("PhysicsService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
@@ -38,6 +44,8 @@ local LifeSystem = require(script.Parent.LifeSystem)
 
 local G = EventConfig.Guard
 local J = EventConfig.Juggernaut
+local CUT = EventConfig.Cutscene
+local ENEMY_GROUP, DOOR_GROUP = "WH_Enemy", "WH_GuardDoor" -- enemies pass the GUARD ACCESS door colliders; players do not
 
 local EnemySystem = {}
 
@@ -82,6 +90,7 @@ export type Enemy = {
 	ChargeDir: Vector3?,
 	ChargeUntil: number,
 	ChargeHit: { [Player]: boolean },
+	HitDir: Vector3?, -- (A, 2026-12-07, fix list) the last player hit's flat direction, sent with the KO (police ragdoll)
 	WalkSpeed: number,
 	Ring: number, -- a guard waiting for its turn holds this spot around the player (angle, radius)
 	RingRadius: number,
@@ -96,7 +105,13 @@ export type Enemy = {
 	FireCenter: Vector3?,
 	NextTick: number,
 	LastRanged: string, -- "Charge" | "Fire": the juggernaut alternates them when both are ready
+	Enter: { Goal: Vector3, Base: Vector3, Look: Vector3, Until: number }?, -- a guard coming through the door (State "Entering")
+	HoldUntil: number, -- os.clock(): it does nothing to the players before this (the entrance cutscene)
 }
+-- a GUARD ACCESS door: Base = the floor point on the door's plane, Look = into the room, Side = along the door
+type Door = { Inside: Vector3, Look: Vector3, Base: Vector3, Side: Vector3, Part: BasePart? }
+-- how the enemies of an event come in (times are os.clock()): which door, when it bursts, when they may act
+export type Entry = { Door: number, BreachAt: number, HoldUntil: number }
 
 local enemies: { Enemy } = {}
 local byModel: { [Model]: Enemy } = {}
@@ -108,7 +123,7 @@ local koListeners: { (Enemy) -> () } = {}
 local lootDropper: ((Vector3, number, { [string]: number }) -> ())? = nil
 local lootReturner: ((number, { [string]: number }) -> ())? = nil
 local gemShower: ((Vector3, number?) -> ())? = nil
-local doors: { { Inside: Vector3, Look: Vector3 } } = {}
+local doors: { Door } = {}
 local rng = Random.new()
 
 local ANIM = {
@@ -545,7 +560,7 @@ end
 
 local function strike(e: Enemy, now: number)
 	e.State = "Chase"
-	e.NextAttack = now + G.Cooldown
+	e.NextAttack = now + T(e, "Cooldown") -- (A, 2026-12-07, fix list 2) the raid's tier first: EventSystem scales it with the crew's weapons
 	arms(e, "right", 0.5, 0.09)
 	task.delay(0.12, function()
 		if not e.Dead then
@@ -559,8 +574,11 @@ local function strike(e: Enemy, now: number)
 		if r and flat(r.Position - e.Root.Position).Magnitude <= G.Reach + 1.2 and math.abs(r.Position.Y - e.Root.Position.Y) < 6 then
 			hit = LifeSystem.Damage(target, T(e, "Damage"), e.Root.Position)
 			if hit then
-				local money, items = LoopState.StealFromBag(target, T(e, "StealShare"))
+				-- Fodera blindata (talent, 2026-11-18): the guard takes a smaller share
+				local share = require(script.Parent.TalentSystem).StealShare(target, T(e, "StealShare"))
+				local money, items = LoopState.StealFromBag(target, share)
 				if money > 0 then
+					require(script.Parent.TalentSystem).NoteClassSteal(target) -- (B, 2026-12-17) RUNNER / BODYGUARD show they cut it
 					e.LootMoney += money
 					for k, n in items do
 						e.LootItems[k] = (e.LootItems[k] or 0) + n
@@ -1116,7 +1134,7 @@ local function ko(e: Enemy)
 		setAct(e, "Death")
 	end
 	e.Humanoid.Health = 0
-	fire(nil, "KO", e.Model)
+	fire(nil, "KO", e.Model, e.HitDir) -- (A, 2026-12-07) + the hit's direction, for the clients' police ragdoll
 	if e.LootMoney > 0 then
 		local dropper = lootDropper
 		if dropper then
@@ -1163,6 +1181,20 @@ function EnemySystem.Damage(e: Enemy, amount: number, player: Player?): boolean
 	if e.Dead or amount <= 0 then
 		return false
 	end
+	-- (Agent A, 2026-11-26, record A-2026-11-26-pass-looted-mountain-upgrades; user: "damage multiplier che arriva fino al doppio")
+	-- the General upgrade DAMAGE BOOST: a player's hits deal x DamageMult (player attribute, x1 .. x2)
+	if player then
+		local mult = player:GetAttribute("DamageMult")
+		if typeof(mult) == "number" and mult > 0 then
+			amount *= mult
+		end
+		-- (B, 2026-12-17, record B-2026-12-17-classes-stronger) the class's Damage perk (ENFORCER +50%) on top; the
+		-- DamageMult attribute (a published upgrade value) is never written
+		local classDamage = require(script.Parent.TalentSystem).ClassPerk(player, "Damage")
+		if classDamage > 0 then
+			amount *= 1 + math.min(classDamage, 1)
+		end
+	end
 	if e.State == "Stunned" then
 		amount *= JT(e).Stun.DamageMul
 	end
@@ -1173,6 +1205,16 @@ function EnemySystem.Damage(e: Enemy, amount: number, player: Player?): boolean
 	end
 	if player then
 		e.Damagers[player] = true
+		-- (A, 2026-12-07, record A-2026-12-07-fix-list) where the hit came from: the KO pushes the ragdoll that way
+		local character = player.Character
+		local from = character and character:FindFirstChild("HumanoidRootPart")
+		if from and from:IsA("BasePart") then
+			local d = e.Root.Position - from.Position
+			d = Vector3.new(d.X, 0, d.Z)
+			if d.Magnitude > 0.05 then
+				e.HitDir = d.Unit
+			end
+		end
 		if e.Kind == "Guard" and (not e.Target or not LifeSystem.IsActive(e.Target :: Player)) and LifeSystem.IsActive(player) then
 			e.Target = player -- whoever hits a free guard gets its attention
 		end
@@ -1229,7 +1271,7 @@ function EnemySystem.MeleeTarget(from: Vector3, dir: Vector3, range: number, arc
 	return best, bestPoint
 end
 
-local function makeEnemy(kind: string, model: Model, health: number, door: { Inside: Vector3, Look: Vector3 }): Enemy?
+local function makeEnemy(kind: string, model: Model, health: number, door: Door, spawnAt: Vector3?): Enemy?
 	local hum = model:FindFirstChildOfClass("Humanoid")
 	local root = model:FindFirstChild("HumanoidRootPart")
 	if not hum or not root or not root:IsA("BasePart") then
@@ -1251,7 +1293,13 @@ local function makeEnemy(kind: string, model: Model, health: number, door: { Ins
 	model:SetAttribute("Health", health)
 	model:SetAttribute("MaxHealth", health)
 	local up = Vector3.new(0, 3 * scale, 0)
-	model:PivotTo(CFrame.lookAt(door.Inside + up, door.Inside + up + door.Look))
+	local at = spawnAt or door.Inside
+	model:PivotTo(CFrame.lookAt(at + up, at + up + door.Look))
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.CollisionGroup = ENEMY_GROUP
+		end
+	end
 	model.Parent = folder
 	for _, d in model:GetDescendants() do
 		if d:IsA("BasePart") and d:CanSetNetworkOwnership() then
@@ -1277,6 +1325,7 @@ local function makeEnemy(kind: string, model: Model, health: number, door: { Ins
 		Ring = rng:NextNumber(0, math.pi * 2), RingRadius = rng:NextNumber(8, 11),
 		Role = "Grabber", BurstEnd = 0, NextShot = 0, ShootRing = rng:NextNumber(0, math.pi * 2),
 		ShootRingRadius = rng:NextNumber(G.ShooterRing[1], G.ShooterRing[2]),
+		Enter = nil, HoldUntil = 0,
 	}
 	if kind == "Juggernaut" then
 		local br = model:GetAttribute("BodyRadius") -- model units (the police juggernaut: 1.15, ~4.6 studs with its shield)
@@ -1289,27 +1338,166 @@ local function makeEnemy(kind: string, model: Model, health: number, door: { Ins
 	return e
 end
 
+-- ===== entrances (A, 2026-11-17: record A-2026-11-17-events-balance-cutscenes) =====
+-- User: "la scena taglia alla porta da dove dovrebbero entrare, che viene sfondata dai poliziotti ... il juggernaut
+-- sfonda la porta, fa un ruggito e inizia a correre". With an Entry the enemies of an event all use ONE door: they
+-- appear in the guard room behind it (out of sight), the door bursts at Entry.BreachAt and they come through it; they
+-- do nothing to the players before Entry.HoldUntil (the cutscene's end). The numbers are EventConfig.Cutscene.
+local function enterGuard(e: Enemy, door: Door, i: number, holdUntil: number)
+	e.State = "Entering"
+	e.HoldUntil = holdUntil
+	-- a fan of spots 14-22 studs inside: they do not pile up in the doorway and the first ones run for the whole cutscene
+	local depth = 14 + ((i - 1) % 3) * 4
+	local across = (((i - 1) * 2) % 5 - 2) * 2.6
+	local goal = door.Base + door.Look * depth + door.Side * across
+	e.Enter = { Goal = goal, Base = door.Base, Look = door.Look, Until = os.clock() + 4 }
+	e.Humanoid:MoveTo(goal)
+end
+
+local function thinkEnter(e: Enemy, now: number)
+	local en = e.Enter
+	local pos = e.Root.Position
+	if en and now < en.Until and flat(en.Goal - pos).Magnitude > 2.5 then
+		-- still on its way; once the cutscene is over a guard that is through the doorway goes for the players at once
+		if now < e.HoldUntil or (pos - en.Base):Dot(en.Look) < 4 then
+			e.Humanoid:MoveTo(en.Goal)
+			return
+		end
+	elseif now < e.HoldUntil then
+		stop(e) -- on its spot: waits for the cutscene to end
+		return
+	end
+	e.State = "Chase"
+	e.Enter = nil
+	e.ProgressPos = pos
+	e.ProgressAt = now
+	e.NextAttack = now + 0.6
+end
+
+-- the juggernaut's entrance, on the cutscene's clock: it runs through the door, roars, sprints, then the fight starts
+local function enterJuggernaut(e: Enemy, door: Door, entry: Entry)
+	local K = CUT.Juggernaut
+	e.State = "Entering"
+	e.HoldUntil = entry.HoldUntil
+	local t0 = entry.BreachAt - K.Breach -- os.clock() of the cutscene's first frame
+	local function at(t: number): boolean -- waits for cutscene time t; false when the boss is gone meanwhile
+		local w = t0 + t - os.clock()
+		if w > 0 then
+			task.wait(w)
+		end
+		return not e.Dead and e.Model.Parent ~= nil and e.State == "Entering"
+	end
+	task.spawn(function()
+		-- 1. it runs at the door so that its shield meets it at Breach, and on to its roaring spot
+		if not at(K.Breach - math.max(0, CUT.Door.BossBack - e.Radius) / K.RunSpeed) then
+			return
+		end
+		e.Humanoid.WalkSpeed = K.RunSpeed
+		e.Humanoid:MoveTo(door.Base + door.Look * K.RoarStop)
+		-- 2. the roar (JuggernautRig plays the Roar clip from the Act attribute)
+		if not at(K.Roar) then
+			return
+		end
+		stop(e)
+		face(e, e.Root.Position + door.Look * 10)
+		-- ActAt a little ahead (Lead = how far behind a client is): the clients have the cue before the clip starts, see
+		-- it from its first frame as the boss stops, and time the scream on it
+		setAct(e, "Roar", { ActDur = K.RoarTime, ActAt = workspace:GetServerTimeNow() + CUT.Lead })
+		-- 3. it starts running down the room
+		if not at(K.Sprint) then
+			return
+		end
+		e.Model:SetAttribute("Act", "")
+		e.Humanoid.WalkSpeed = K.SprintSpeed
+		e.Humanoid:MoveTo(e.Root.Position + door.Look * 70)
+		-- 4. the cutscene is over (on every client: Grace): the fight starts
+		if not at(K.Length + CUT.Grace) then
+			return
+		end
+		local now = os.clock()
+		e.Humanoid.WalkSpeed = e.WalkSpeed
+		e.State = "Chase"
+		e.ProgressPos = e.Root.Position
+		e.ProgressAt = now
+		e.NextSlam = now + 1.5
+		e.NextCharge = now + 3
+		e.NextFire = now + 5
+	end)
+end
+
+-- one of the doors, for an event's Entry
+function EnemySystem.PickDoor(): number
+	return rng:NextInteger(1, math.max(1, #doors))
+end
+
+-- the door bursts at server time `at`: the clients draw it from the part's attributes; from then on shots pass through
+-- the doorway (players still cannot walk in: the part keeps its collision for them). Returns the door's position.
+function EnemySystem.BreachDoor(index: number, kind: string, at: number): Vector3?
+	local d = doors[index]
+	local part = d and d.Part
+	if not part then
+		return nil
+	end
+	part:SetAttribute("BreachKind", kind)
+	part:SetAttribute("BreachAt", at)
+	task.delay(math.max(0, at - workspace:GetServerTimeNow()), function()
+		if part:GetAttribute("BreachAt") == at then
+			part.CanQuery = false
+		end
+	end)
+	return part.Position
+end
+
+-- the event is over: every broken door is whole again
+function EnemySystem.RestoreDoors()
+	for _, d in doors do
+		local part = d.Part
+		if part and part:GetAttribute("BreachAt") ~= nil then
+			part:SetAttribute("BreachAt", nil)
+			part.CanQuery = true
+		end
+	end
+end
+
 -- ===== spawning =====
-function EnemySystem.SpawnGuards(count: number, health: number, tier: { [string]: any }?)
+function EnemySystem.SpawnGuards(count: number, health: number, tier: { [string]: any }?, entry: Entry?)
 	spawnGen += 1
 	local gen = spawnGen
 	pending += count
 	task.spawn(function()
+		if entry then
+			-- the first guard starts its run so that it is in the doorway just as the door bursts
+			local lead = entry.BreachAt - CUT.Door.Back / G.WalkSpeed + 0.1 - os.clock()
+			if lead > 0 then
+				task.wait(lead)
+			end
+		end
 		for i = 1, count do
 			if gen ~= spawnGen then
 				break
 			end
-			local door = doors[(i - 1) % math.max(1, #doors) + 1]
+			-- with an Entry every guard uses its door; without one they alternate between the doors, as before
+			local door = if entry then doors[entry.Door] else doors[(i - 1) % math.max(1, #doors) + 1]
 			if door then
+				local through = entry ~= nil and door.Part ~= nil
 				local ok, model = pcall(buildGuard)
 				pending -= 1
 				if ok and model then
-					local e = makeEnemy("Guard", model, health, door)
+					local at = if through then door.Base - door.Look * CUT.Door.Back + door.Side * (((i - 1) % 3) - 1) * 3 else nil
+					local e = makeEnemy("Guard", model, health, door, at)
 					if e then
 						e.Tier = tier
+						-- (A, 2026-12-07, fix list 2) a tier WalkSpeed (EventSystem: the crew's weapons) over G.WalkSpeed
+						if tier and type(tier.WalkSpeed) == "number" then
+							e.WalkSpeed = tier.WalkSpeed
+							e.Humanoid.WalkSpeed = tier.WalkSpeed
+						end
 						model:SetAttribute("ShotInterval", if tier and tier.ShotInterval then tier.ShotInterval else G.ShotInterval)
 						e.Role = if i % G.GrabberEvery == 0 then "Grabber" else "Shooter"
 						model:SetAttribute("Role", e.Role)
+						if through and entry then
+							enterGuard(e, door, i, entry.HoldUntil)
+						end
 					end
 				end
 			else
@@ -1320,11 +1508,11 @@ function EnemySystem.SpawnGuards(count: number, health: number, tier: { [string]
 	end)
 end
 
-function EnemySystem.SpawnJuggernaut(health: number, tier: { [string]: any }?, level: number?)
+function EnemySystem.SpawnJuggernaut(health: number, tier: { [string]: any }?, level: number?, entry: Entry?)
 	pending += 1
 	local gen = spawnGen
 	task.spawn(function()
-		local door = doors[rng:NextInteger(1, math.max(1, #doors))]
+		local door = if entry then doors[entry.Door] else doors[rng:NextInteger(1, math.max(1, #doors))]
 		local ok, model = pcall(buildJuggernaut)
 		pending -= 1
 		if gen ~= spawnGen then
@@ -1349,11 +1537,15 @@ function EnemySystem.SpawnJuggernaut(health: number, tier: { [string]: any }?, l
 			model:SetAttribute("ChargeLength", jt.Charge.Length)
 			model:SetAttribute("ChargeWidth", jt.Charge.Width)
 			model:SetAttribute("FireRadius", jt.Fire.Radius)
-			local e = makeEnemy("Juggernaut", model, health, door)
+			local through = entry ~= nil and door.Part ~= nil
+			local e = makeEnemy("Juggernaut", model, health, door, if through then door.Base - door.Look * CUT.Door.BossBack else nil)
 			if e then
 				e.JT = jt
 				e.WalkSpeed = jt.WalkSpeed
 				e.Humanoid.WalkSpeed = jt.WalkSpeed
+				if through and entry then
+					enterJuggernaut(e, door, entry)
+				end
 			end
 		end
 	end)
@@ -1384,6 +1576,7 @@ end
 function EnemySystem.DespawnAll()
 	spawnGen += 1
 	pending = 0
+	EnemySystem.RestoreDoors()
 	table.clear(tokens)
 	table.clear(shootTokens)
 	for _, e in table.clone(enemies) do
@@ -1416,17 +1609,27 @@ function EnemySystem.Init(r: RemoteEvent)
 	-- the GUARD ACCESS doors of the map's raid area: enemies appear a few studs inside, facing the room
 	local casino = workspace:FindFirstChild("Casino")
 	local raid = casino and casino:FindFirstChild("Map") and casino.Map:FindFirstChild("RaidArea")
+	-- enemies walk through the door colliders (they come in from the guard rooms behind them); players never do
+	pcall(function()
+		PhysicsService:RegisterCollisionGroup(ENEMY_GROUP)
+	end)
+	pcall(function()
+		PhysicsService:RegisterCollisionGroup(DOOR_GROUP)
+	end)
+	PhysicsService:CollisionGroupSetCollidable(ENEMY_GROUP, DOOR_GROUP, false)
 	if raid then
 		for _, d in raid:GetChildren() do
 			if d:IsA("BasePart") and d.Name == "GuardDoor" then
 				local inward = Vector3.new(-math.sign(d.Position.X), 0, 0)
 				local floorY = d.Position.Y - d.Size.Y / 2
-				table.insert(doors, { Inside = Vector3.new(d.Position.X, floorY, d.Position.Z) + inward * 8, Look = inward })
+				local base = Vector3.new(d.Position.X, floorY, d.Position.Z)
+				d.CollisionGroup = DOOR_GROUP
+				table.insert(doors, { Inside = base + inward * 8, Look = inward, Base = base, Side = Vector3.new(0, 0, 1), Part = d })
 			end
 		end
 	end
 	if #doors == 0 then
-		table.insert(doors, { Inside = Vector3.new(0, 0.5, 70), Look = Vector3.new(0, 0, -1) })
+		table.insert(doors, { Inside = Vector3.new(0, 0.5, 70), Look = Vector3.new(0, 0, -1), Base = Vector3.new(0, 0.5, 78), Side = Vector3.new(1, 0, 0), Part = nil })
 	end
 end
 
@@ -1446,6 +1649,10 @@ function EnemySystem.Step(_dt: number)
 				e.NextThink = now + 0.1
 				if not e.Root.Parent or e.Humanoid.Health <= 0 then
 					ko(e)
+				elseif e.State == "Entering" then
+					if e.Kind == "Guard" then
+						thinkEnter(e, now) -- (the juggernaut's entrance runs on its own timeline)
+					end
 				elseif e.Kind == "Guard" then
 					thinkGuard(e, now)
 				else

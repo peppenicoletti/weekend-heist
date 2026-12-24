@@ -26,6 +26,15 @@ local LoopState = require(script.Parent.LoopState)
 local VaultSystem = require(script.Parent.VaultSystem)
 local PickupFx = require(script.Parent.PickupFx)
 local ToolShapes = require(ReplicatedStorage.Shared.Tools.ToolShapes)
+local Economy = require(ReplicatedStorage.Shared.Economy)
+local ShopPrice = require(ReplicatedStorage.Shared:WaitForChild("ShopPrice")) -- the VIP price (B, 2026-11-21)
+-- Economy v5 (Agent A, 2026-11-16, user's deep rebalance): tools take only the cash packs their lift allows (the stat
+-- Lift; VaultSystem.TakeSlots checks it too), prices follow the crew factor (def.Cost, Economy.Track), and a player who
+-- comes back within Economy.RejoinSeconds gets their tools back (RejoinCache).
+local RejoinCache = require(script.Parent.RejoinCache)
+-- (B, 2026-12-18, record B-2026-12-18-rack-viewer) Shared/ReleaseFlags.RackV2: BuyOrEquip below waits for an open Robux
+-- INSTANT window (Systems/MatchToolShop). Off: nothing changes.
+local RACK_V2 = (require(ReplicatedStorage.Shared:WaitForChild("ReleaseFlags")) :: any).RackV2 == true
 
 local HAND = LoopConfig.Upgrades.DefaultTool
 local IS_STUDIO = RunService:IsStudio()
@@ -42,7 +51,13 @@ local EYE_TOLERANCE = 12 -- studs: the client's head position may be this far fr
 local PULSE_EARLY = 0.2 -- s: a client pulse may arrive this much before the cooldown ends (network jitter)
 local PULSE_SLACK = 0.4 -- s: a pulse that arrives late does not push the next ones back (jitter bunches them; Agent A)
 local SHAPE_SLACK = 0.5 -- studs: a client's predicted picks are checked against the shape this much larger (Agent A)
-local MAX_PICKS = 64 -- slot ids accepted per message
+-- (Agent A, 2026-11-25, record A-2026-11-25-events-upgrades-gauntlet; user: with the gauntlet the banknotes taken
+-- during the grab came back on the pile for a second) was 64: the Jackpot Gauntlet predicts its whole take (75, up to
+-- 90 x GOLDEN TOUCH 2 = 180), so the ids past 64 were dropped and those items went back on the pile until the next grab.
+-- Each id is still checked one by one (VaultSystem.TakeSlots).
+-- (A, 2026-12-11, record A-2026-12-11-maxtool-unlimited-bag-funnels) was 256: the MAX TOOL's bag has no limit, so a
+-- Gauntlet jackpot predicts its whole take (75 x 5 = 375, up to 90 x GOLDEN TOUCH 2 x 5 = 900)
+local MAX_PICKS = 1024 -- slot ids accepted per message
 local WANT_FRESH = 0.4 -- s: a stream whose client sent picks this recently is taken from those picks only
 local STREAM_DEBT = 2 -- items a predicting stream may take ahead of its credit (the client's first item flies at the press)
 
@@ -67,6 +82,7 @@ type State = {
 	DiceRolls: { number }, -- the next pre-rolled pairs (r1 * 10 + r2), oldest first
 	DiceIndex: number, -- how many pairs this player has used (+1)
 	Hidden: boolean?, -- a weapon is out (WeaponSystem, 2026-11-16): no held tool, no collecting
+	Lent: string?, -- (A, 2026-12-04) a tool lent for a while (MAX TOOL, Systems/MaxToolShop): equippable, never owned
 }
 
 local ToolSystem = {}
@@ -107,6 +123,10 @@ end
 -- LoopState (bought through A's UpgradeSystem, ladders from ToolConfig merged into LoopConfig). In Studio the
 -- ReplicatedStorage attribute DevToolLevel forces one level on every upgrade, for testing.
 local statsCache: { [string]: { [string]: number } } = {}
+-- (A, 2026-12-22, record A-2026-12-22-phone-hud-layout; user: "quando lo compri sia puramente maxato") the MAX TOOL's lent
+-- Gauntlet ran at the player's own Gauntlet levels, so at level 1: while Shared/PhoneHud.On it has every upgrade's last level.
+-- Nothing is saved and no level attribute changes. ToolController.statsOf does the same on the client.
+local PhoneHud = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PhoneHud")) :: any
 local function statsFor(player: Player, id: string): { [string]: number }
 	local def = ToolConfig.ById[id]
 	if not def then
@@ -116,8 +136,10 @@ local function statsFor(player: Player, id: string): { [string]: number }
 	local levels: { [string]: number } = {}
 	local yield = ToolConfig.CurrentYield() -- co-op share of every grab (2026-11-15)
 	local key = id .. "|" .. yield
+	local mine = states[player]
+	local lent = PhoneHud.On and mine ~= nil and mine.Lent == id -- (A, 2026-12-22)
 	for _, up in def.Upgrades do
-		local lv = if typeof(dev) == "number" then math.floor(dev) else LoopState.GetUpgradeLevel(player, up.Id)
+		local lv = if lent then #up.Values elseif typeof(dev) == "number" then math.floor(dev) else LoopState.GetUpgradeLevel(player, up.Id)
 		levels[up.Id] = lv
 		key ..= ":" .. lv
 	end
@@ -127,6 +149,23 @@ local function statsFor(player: Player, id: string): { [string]: number }
 			return levels[upId] or 1
 		end, yield)
 		statsCache[key] = s
+	end
+	-- (A, 2026-12-03, record A-2026-12-03-eight-item-list) the GRAB SPEED reward of a won raid / juggernaut (player
+	-- attribute BuffGrabSpeed, x >= 1, set by ServerScriptService/EventBuffService): every wait shorter, a stream faster.
+	-- ToolController's statsOf does the same on the client, so its prediction keeps the server's pace.
+	local m = player:GetAttribute("BuffGrabSpeed")
+	if typeof(m) == "number" and m > 1.0001 and m < 10 then
+		local b = table.clone(s)
+		if b.Cooldown then
+			b.Cooldown /= m
+		end
+		if b.Interval then
+			b.Interval /= m
+		end
+		if b.ItemsPerSecond then
+			b.ItemsPerSecond *= m
+		end
+		return b
 	end
 	return s
 end
@@ -182,7 +221,10 @@ end
 
 local function attach(player: Player, st: State, id: string)
 	clearHeld(st)
-	if st.Hidden then
+	-- (B, 2026-11-25, user: "ogni volta che torniamo in lobby mi ritrovo con l'ultimo item che ho comprato nelle mani") nothing
+	-- is held in the hideout lobby (player attribute InLobby, LobbyService): the tool stays equipped (LoopState Tool) and
+	-- owned, and comes back in the hand when a pad sends the player in (the InLobby hook in ToolSystem.AddPlayer)
+	if st.Hidden or player:GetAttribute("InLobby") == true then
 		return
 	end
 	local character = player.Character
@@ -248,10 +290,12 @@ local function body(player: Player): (Vector3?, BasePart?)
 	return (if head and head:IsA("BasePart") then head.Position else root.Position + Vector3.new(0, 1.5, 0)), root
 end
 
-local function grabbableIn(centre: Vector3, radius: number): { BasePart }
+local function grabbableIn(centre: Vector3, radius: number, lift: number?): { BasePart }
 	local list = {}
 	for _, p in workspace:GetPartBoundsInRadius(centre, radius, overlap) do
-		if p:GetAttribute("Grabbable") == true and typeof(p:GetAttribute("Slot")) == "number" then
+		if p:GetAttribute("Grabbable") == true and typeof(p:GetAttribute("Slot")) == "number"
+			and (not lift or Economy.LiftOfPart(p) <= lift)
+		then
 			table.insert(list, p)
 		end
 	end
@@ -402,7 +446,7 @@ local function bagFull(player: Player, st: State): boolean
 	local now = os.clock()
 	if now - st.LastFull > 2 then
 		st.LastFull = now
-		LoopState.Notify(player, "Bag full: take it to a burn machine")
+		LoopState.Notify(player, "Bag full: take it to a burn machine", "bad:bag")
 	end
 	return true
 end
@@ -424,7 +468,7 @@ local function runChain(player: Player, st: State, def: ToolConfig.ToolDef, s: {
 		local ids: { number } = {}
 		for _, pos in front do
 			local near: { Pick } = {}
-			for _, p in grabbableIn(pos, radius) do
+			for _, p in grabbableIn(pos, radius, s.Lift) do
 				local id = p:GetAttribute("Slot") :: number
 				local d = (p.Position - pos).Magnitude
 				if not chosen[id] and d <= radius then
@@ -531,6 +575,22 @@ local function pulse(player: Player, st: State, def: ToolConfig.ToolDef, s: { [s
 		count = math.max(1, math.floor(pips * s.PerPip * s.Multiplier * (s.Yield or 1) + 0.5))
 	end
 	local full = bagFull(player, st)
+	-- the Jackpot Gauntlet (Agent B, 2026-11-20, Black Market): every JackpotEvery-th grab (that is not refused for a full
+	-- bag) is a 777 JACKPOT: JackpotMult x the items, in JackpotRadius. The player attribute JackpotIn = grabs left until the
+	-- next one, so the client spins its reels to 777 on the right grab.
+	local jackpot = false
+	if (s.JackpotEvery or 0) > 0 and not full then
+		local grabs = ((st :: any).Grabs or 0) + 1
+		if grabs >= s.JackpotEvery then
+			grabs = 0
+			jackpot = true
+			count = math.max(1, math.floor(count * (s.JackpotMult or 5) + 0.5))
+			s = table.clone(s)
+			s.Radius = s.JackpotRadius or s.Radius
+		end
+		(st :: any).Grabs = grabs
+		player:SetAttribute("JackpotIn", s.JackpotEvery - grabs)
+	end
 	-- the shape where the client predicted it (Agent A, 2026-11-13): around its root (moved like its eye) and at its point
 	-- on the pile
 	local shift = eye - serverEye
@@ -553,7 +613,7 @@ local function pulse(player: Player, st: State, def: ToolConfig.ToolDef, s: { [s
 	if roll then
 		toolFx:FireAllClients("Dice", player, def.Id, { Roll = roll, Roll2 = roll2, Got = #taken, Hit = at })
 	else
-		toolFx:FireAllClients("Pulse", player, def.Id, { Eye = eye, Aim = st.Aim, Hit = at, Got = #taken })
+		toolFx:FireAllClients("Pulse", player, def.Id, { Eye = eye, Aim = st.Aim, Hit = at, Got = #taken, Jackpot = jackpot })
 	end
 end
 
@@ -675,6 +735,15 @@ function ToolSystem.AddPlayer(player: Player)
 		DiceRolls = {}, DiceIndex = 1,
 	}
 	states[player] = st
+	-- back within Economy.RejoinSeconds: the tools it owned (Economy v5, user 2026-11-16)
+	local saved = RejoinCache.Take(player.UserId, "Tools")
+	if typeof(saved) == "table" then
+		for id, owned in saved do
+			if owned == true and ToolConfig.ById[id] then
+				st.Owned[id] = true
+			end
+		end
+	end
 	publish(player, st)
 	fillDice(st)
 	publishDice(player, st)
@@ -690,12 +759,31 @@ function ToolSystem.AddPlayer(player: Player)
 	if player.Character then
 		attach(player, st, LoopState.GetTool(player))
 	end
+	-- the hideout lobby (B, 2026-11-25): entering it takes the held model off (attach skips it while InLobby); leaving it
+	-- through a pad (LobbyService.depart sets InLobby false after the move to the casino) puts the equipped tool back
+	player:GetAttributeChangedSignal("InLobby"):Connect(function()
+		if states[player] ~= st then
+			return
+		end
+		st.Holding = false
+		st.Pending = false
+		st.Credit = 0
+		setStreaming(player, st, false)
+		attach(player, st, LoopState.GetTool(player))
+	end)
 end
 
+-- (Agent A, 2026-11-30, record A-2026-11-30-quit-points-data-safety, heist save slots) called with a leaving player's tools, before they are dropped
+local leaveHook: ((Player, { string }?) -> ())? = nil
 function ToolSystem.RemovePlayer(player: Player)
 	publishYield()
 	local st = states[player]
 	if st then
+		RejoinCache.Put(player.UserId, "Tools", table.clone(st.Owned))
+		local hook = leaveHook -- (A, 2026-11-30) Systems/HeistSave keeps this for the leave save
+		if hook then
+			pcall(hook, player, ToolSystem.Export(player))
+		end
 		clearHeld(st)
 	end
 	states[player] = nil
@@ -733,7 +821,7 @@ function ToolSystem.Equip(player: Player, which: unknown): boolean
 	elseif typeof(which) == "string" and (which == HAND or ToolConfig.ById[which]) then
 		id = which
 	end
-	if not id or not owns(player, st, id) then
+	if not id or not (owns(player, st, id) or (st.Lent ~= nil and st.Lent == id)) then
 		return false
 	end
 	st.Holding = false
@@ -747,7 +835,7 @@ function ToolSystem.Equip(player: Player, which: unknown): boolean
 	return true
 end
 
--- the TOOLS rack prompt: buy (tokens) or, if owned, equip
+-- the TOOLS window (RackShopService; until 2026-11-17 the rack prompt): buy (tokens) or, if owned, equip
 function ToolSystem.BuyOrEquip(player: Player, id: unknown)
 	local st = states[player]
 	if not st or typeof(id) ~= "string" then
@@ -760,19 +848,87 @@ function ToolSystem.BuyOrEquip(player: Player, id: unknown)
 	if owns(player, st, id) then
 		if LoopState.GetTool(player) ~= id then
 			ToolSystem.Equip(player, id)
-			LoopState.Notify(player, def.Name .. " equipped")
+			LoopState.Notify(player, def.Name .. " equipped", "good")
+		else
+			LoopState.Notify(player, def.Name .. " is already equipped", "info") -- (Agent A, 2026-11-22: it was silent)
 		end
 		return
 	end
-	if not LoopState.TrySpendTokens(player, def.Cost) then
-		LoopState.Notify(player, string.format("Not enough tokens: %s costs %d", def.Name, def.Cost))
+	-- Black Market gear (Agent B, 2026-11-20, record B-2026-11-20-black-market-gear): first unlocked with gems in the lobby
+	if def.BlackMarket and not (require(script.Parent.GearSystem) :: any).Owns(player, id) then
+		LoopState.Notify(player, string.format("Locked: unlock the %s in the lobby's Black Market first", def.Name), "bad:locked")
+		return
+	end
+	-- Tools are bought in order (Agent A, user 2026-11-17: "no skipping from the first to the third or the last"): the
+	-- tool before this one must be owned. Tool 2 follows the Hand, which everyone has.
+	local before = ToolConfig.ByNumber[def.Number - 1]
+	if before and not owns(player, st, before.Id) then
+		LoopState.Notify(player, string.format("Locked: buy the %s first", before.Name), "bad:locked")
+		return
+	end
+	if LoopState.PurchaseRefused(player, "Tool", id) then -- the tutorial (A, 2026-11-22)
+		return
+	end
+	-- (B, 2026-12-18, record B-2026-12-18-rack-viewer) RACK V2: Roblox's window for this tool's INSTANT is open (the rack
+	-- viewer): no token buy meanwhile, so one tool is never paid twice. Required here: MatchToolShop requires this module.
+	if RACK_V2 then
+		local okM, MatchToolShop = pcall(require, script.Parent:FindFirstChild("MatchToolShop") :: any)
+		if okM and type(MatchToolShop) == "table" and MatchToolShop.IsPromptOpen(player, id) then
+			LoopState.Notify(player, "Finish the Robux purchase first", "bad")
+			return
+		end
+	end
+	local cost = ShopPrice.For(player, def.Cost) -- VIP: 20% off (B, 2026-11-21)
+	if not LoopState.TrySpendTokens(player, cost) then
+		LoopState.Notify(player, string.format("Not enough tokens: %s costs %s", def.Name, Economy.Format(cost)), "bad:tokens")
 		return
 	end
 	st.Owned[id] = true
 	publish(player, st)
 	ToolSystem.Equip(player, id)
-	LoopState.Notify(player, string.format("%s bought! Press %d to equip it", def.Name, def.Number))
+	LoopState.Notify(player, string.format("%s bought! It is your tool now", def.Name), "good") -- one tool is carried (2026-11-19)
 	toolFx:FireAllClients("Bought", player, id, {})
+end
+
+-- tools given for free (B, 2026-11-21, record B-2026-11-21-robux-shop-prices-perks: the VIP pass starts every heist with the
+-- Lucky Die, and the ones before it so the order rule holds); equips `equip` if given. False if nothing was new.
+function ToolSystem.Grant(player: Player, ids: { string }, equip: string?): boolean
+	local st = states[player]
+	if not st then
+		return false
+	end
+	local new = false
+	for _, id in ids do
+		if ToolConfig.ById[id] and not st.Owned[id] then
+			st.Owned[id] = true
+			new = true
+		end
+	end
+	if new then
+		publish(player, st)
+		if equip and st.Owned[equip] then
+			ToolSystem.Equip(player, equip)
+		end
+	end
+	return new
+end
+
+-- (Agent A, 2026-12-04, record A-2026-12-03-eight-item-list, item 7) MAX TOOL (Systems/MaxToolShop): a tool lent for a
+-- while can be equipped like an owned one (Equip) but is never owned: not in ToolsOwned, not in Export, not in the
+-- rejoin cache. id nil ends the lend (the caller puts another tool in hand first). False when there is no state here.
+function ToolSystem.Lend(player: Player, id: string?): boolean
+	local st = states[player]
+	if not st or (id ~= nil and not ToolConfig.ById[id]) then
+		return false
+	end
+	st.Lent = id
+	return true
+end
+
+-- does the player own this tool (the Hand always; a lent tool never)
+function ToolSystem.Owns(player: Player, id: string): boolean
+	local st = states[player]
+	return st ~= nil and owns(player, st, id)
 end
 
 -- a tool's current stats for a player (its upgrades included)
@@ -801,6 +957,16 @@ end
 -- (client prediction, Agent A) also eye: the client's head position; picks: the slot ids it shows flying; requestId:
 -- echoed in the GrabFx answer to a "Pulse"; point: where a "Scoop" pulse's aim hit its pile.
 function ToolSystem.Input(player: Player, action: unknown, aim: unknown, eye: unknown?, picks: unknown?, requestId: unknown?, point: unknown?)
+	if player:GetAttribute("Downed") == true then -- (Agent A, 2026-11-22) a downed player waits for a revive
+		return
+	end
+	if player:GetAttribute("InLobby") == true then -- (B, 2026-11-25) no heist tool is used in the hideout lobby
+		return
+	end
+	-- (B, 2026-11-27, release review #11) only in the heist: not before the start (InGame), nor once out (Eliminated)
+	if player:GetAttribute("InGame") ~= true or player:GetAttribute("Eliminated") == true then
+		return
+	end
 	local st = states[player]
 	if not st then
 		return
@@ -879,6 +1045,26 @@ function ToolSystem.Step(dt: number)
 		end
 		-- pulses (pulse, dice, chain) come from the client's "Pulse" request with its predicted picks (pulseRequest)
 	end
+end
+
+-- (Agent A, 2026-11-30, record A-2026-11-30-quit-points-data-safety, heist save slots): Systems/HeistSave only
+function ToolSystem.SetLeaveHook(fn: ((Player, { string }?) -> ())?)
+	leaveHook = fn
+end
+-- the tools a player owns, as a sorted list of ids (nil: no state here); put back with Grant and Equip
+function ToolSystem.Export(player: Player): { string }?
+	local st = states[player]
+	if not st then
+		return nil
+	end
+	local ids: { string } = {}
+	for id, owned in st.Owned do
+		if owned then
+			table.insert(ids, id)
+		end
+	end
+	table.sort(ids)
+	return ids
 end
 
 return ToolSystem

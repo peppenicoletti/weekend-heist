@@ -14,20 +14,25 @@
 --   * Title(): a big clean centre title with a soft shadow that pops in and fades.
 --   * Health(): a small pill above the slots with a heart, the number and a thin rounded bar (green / amber / red).
 --   * Everything eases with dt; texts, colours and sizes are written only when they change.
+--   * 2026-11-16 (user: "togli la ui dell'evento, metti solo un'avviso quando arrivano gli eventi" / "la ui del timer
+--     intendo toglila"): the pill is built only when Deps.Panel is true; EventController no longer asks for it, so the
+--     events show only a centre notice (Title) when they are announced. The pill code stays for a quick way back.
 
 local TweenService = game:GetService("TweenService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local EventConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Events"):WaitForChild("EventConfig"))
 
-local BOLD = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Bold)
-local HEAVY = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.ExtraBold)
-local MEDIUM = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Medium)
+local BOLD = Font.fromEnum(Enum.Font.FredokaOne)
+local HEAVY = Font.fromEnum(Enum.Font.FredokaOne)
+local MEDIUM = Font.fromEnum(Enum.Font.FredokaOne)
 local hex = Color3.fromHex
-local PILL, WHITE, SOFT = hex("12151C"), Color3.new(1, 1, 1), hex("B9C2D3")
+local PILL, WHITE, SOFT = hex("160628"), Color3.new(1, 1, 1), hex("B9C2D3")
+local BLACK, HPRED = Color3.new(0, 0, 0), hex("E3292B")
 local GOOD, BAD, AMBER = hex("4BE38A"), hex("FF5A64"), hex("FFC14D")
 local ACCENT: { [string]: Color3 } = { TokenRain = hex("FFD15C"), GemRain = hex("5CD6FF"), GuardRaid = hex("FF5A64"), Juggernaut = hex("B57BFF") }
-local ICON: { [string]: string } = { NEXT = "\u{23F1}\u{FE0F}", TokenRain = "\u{1F4B0}", GemRain = "\u{1F48E}", GuardRaid = "\u{1F6A8}", Juggernaut = "\u{1F480}" }
+-- (UI pass 2026-11-22: the emoji icons are gone; the pill is off anyway, the slot stays empty until UiIcons are wired here)
+local ICON: { [string]: string } = { NEXT = "", TokenRain = "", GemRain = "", GuardRaid = "", Juggernaut = "" }
 local NAME: { [string]: string } = { TokenRain = "Token Rain", GemRain = "Gem Rain", GuardRaid = "Guard Raid", Juggernaut = "Juggernaut" }
 local TOP = 98 -- the pill's top, under the vault bar
 local HEIGHT = 42
@@ -38,6 +43,7 @@ export type Deps = {
 	BossModel: () -> Model?,
 	Collected: () -> { [string]: number },
 	Fmt: (number) -> string,
+	Panel: boolean?, -- true: build and drive the pill (off since 2026-11-16)
 }
 
 local EventHUD = {}
@@ -104,7 +110,8 @@ function EventHUD.new(gui: ScreenGui, deps: Deps)
 	self.Rolled = 0
 	self.Accent = SOFT
 
-	-- ===== the pill =====
+	-- ===== the pill (only with Deps.Panel) =====
+	if deps.Panel == true then
 	local root = mk("CanvasGroup", { Name = "EventHUD", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, TOP - 10), Size = UDim2.fromOffset(600, HEIGHT + 8), BackgroundTransparency = 1, GroupTransparency = 1, ZIndex = 10 }, gui)
 	local pill = mk("Frame", { Name = "Pill", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0), Size = UDim2.fromOffset(0, HEIGHT), AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = PILL, BackgroundTransparency = 0.22, ZIndex = 10 }, root)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, pill)
@@ -133,31 +140,41 @@ function EventHUD.new(gui: ScreenGui, deps: Deps)
 	self.Root, self.Pill, self.Stroke, self.Content = root, pill, stroke, content
 	self.Icon, self.TitleL, self.Value, self.Extra, self.Chip, self.ChipText = icon, title, value, extra, chip, chipText
 	self.Fill, self.TrailF = fill, trail
+	end
 
 	-- ===== centre title =====
-	local band = mk("CanvasGroup", { Name = "EventTitle", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.32), Size = UDim2.fromOffset(900, 100), BackgroundTransparency = 1, GroupTransparency = 1, ZIndex = 20 }, gui)
+	-- (Agent A, 2026-11-22, UI quality pass round 3) lower than before: at 0.32 it covered the raid pill under the vault bar
+	local band = mk("CanvasGroup", { Name = "EventTitle", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.42), Size = UDim2.fromOffset(900, 100), BackgroundTransparency = 1, GroupTransparency = 1, ZIndex = 20 }, gui)
 	local scale = mk("UIScale", { Scale = 1 }, band)
+	-- (Agent A, 2026-11-23, UI quality pass round 4) the kit's title look: a solid black outline and a hard black drop
+	-- copy 4 px under it (was a soft grey outline that read thin next to the rest of the UI)
+	local drop = mk("TextLabel", { Name = "TitleDrop", BackgroundTransparency = 1, FontFace = HEAVY, TextSize = 48, TextColor3 = BLACK, Text = "", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 12), Size = UDim2.new(1, 0, 0, 54), ZIndex = 20 }, band)
+	mk("UIStroke", { Color = BLACK, Thickness = 3.7, LineJoinMode = Enum.LineJoinMode.Bevel }, drop)
 	local big = mk("TextLabel", { Name = "Title", BackgroundTransparency = 1, FontFace = HEAVY, TextSize = 48, TextColor3 = WHITE, Text = "", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.new(1, 0, 0, 54), ZIndex = 21 }, band)
-	mk("UIStroke", { Color = hex("0B0D12"), Thickness = 3, Transparency = 0.35 }, big)
-	local sub = mk("TextLabel", { Name = "Sub", BackgroundTransparency = 1, FontFace = MEDIUM, TextSize = 19, TextColor3 = WHITE, TextTransparency = 0.1, Text = "", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 62), Size = UDim2.new(1, 0, 0, 24), ZIndex = 21 }, band)
-	mk("UIStroke", { Color = hex("0B0D12"), Thickness = 2, Transparency = 0.45 }, sub)
+	mk("UIStroke", { Color = BLACK, Thickness = 3.7, LineJoinMode = Enum.LineJoinMode.Bevel }, big)
+	local sub = mk("TextLabel", { Name = "Sub", BackgroundTransparency = 1, FontFace = MEDIUM, TextSize = 21, TextColor3 = WHITE, Text = "", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 66), Size = UDim2.new(1, 0, 0, 26), ZIndex = 21 }, band)
+	mk("UIStroke", { Color = BLACK, Thickness = 2.2, LineJoinMode = Enum.LineJoinMode.Bevel }, sub)
+	self.BigDrop = drop
 	self.Band, self.BandScale, self.BigTitle, self.BigSub = band, scale, big, sub
 	self.TitleToken = 0
 
 	-- ===== health =====
-	local hp = mk("CanvasGroup", { Name = "Health", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -110), Size = UDim2.fromOffset(230, 32), BackgroundTransparency = 1, GroupTransparency = 1, ZIndex = 8 }, gui)
-	local hpPill = mk("Frame", { BackgroundColor3 = PILL, BackgroundTransparency = 0.22, Size = UDim2.fromScale(1, 1), ZIndex = 8 }, hp)
+	local hp = mk("CanvasGroup", { Name = "Health", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -110), Size = UDim2.fromOffset(270, 38), BackgroundTransparency = 1, GroupTransparency = 1, ZIndex = 8 }, gui)
+	local hpPill = mk("Frame", { BackgroundColor3 = PILL, BackgroundTransparency = 0.16, Size = UDim2.fromScale(1, 1), ZIndex = 8 }, hp)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, hpPill)
-	local hpStroke = mk("UIStroke", { Color = WHITE, Thickness = 1, Transparency = 0.86, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, hpPill)
-	mk("TextLabel", { BackgroundTransparency = 1, FontFace = BOLD, TextSize = 15, TextColor3 = BAD, Text = "\u{2764}", Position = UDim2.fromOffset(12, 0), Size = UDim2.new(0, 18, 1, 0), ZIndex = 9 }, hpPill)
-	local hpNum = mk("TextLabel", { BackgroundTransparency = 1, FontFace = HEAVY, TextSize = 16, TextColor3 = WHITE, Text = "100", TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 0), Size = UDim2.new(0, 36, 1, 0), ZIndex = 9 }, hpPill)
-	local hpTrack = mk("Frame", { BackgroundColor3 = WHITE, BackgroundTransparency = 0.86, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 36, 0.5, 0), Size = UDim2.new(1, -86, 0, 6), ZIndex = 9 }, hpPill)
+	local hpStroke = mk("UIStroke", { Color = BLACK, Thickness = 3, Transparency = 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, hpPill)
+	-- the heart icon slot (UiIcons.heart; hidden until it exists, no unicode heart)
+	local hpHeart = mk("ImageLabel", { Name = "Heart", BackgroundTransparency = 1, Image = "", Visible = false, ScaleType = Enum.ScaleType.Fit, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 10, 0.5, 0), Size = UDim2.fromOffset(26, 26), ZIndex = 9 }, hpPill)
+	local hpNum = mk("TextLabel", { BackgroundTransparency = 1, FontFace = HEAVY, TextSize = 20, TextColor3 = WHITE, Text = "100", TextXAlignment = Enum.TextXAlignment.Right, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 0), Size = UDim2.new(0, 44, 1, 0), ZIndex = 9 }, hpPill)
+	mk("UIStroke", { Thickness = 2, Color = BLACK, LineJoinMode = Enum.LineJoinMode.Bevel }, hpNum)
+	local hpTrack = mk("Frame", { BackgroundColor3 = BLACK, BackgroundTransparency = 0.45, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 42, 0.5, 0), Size = UDim2.new(1, -108, 0, 14), ZIndex = 9 }, hpPill)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, hpTrack)
 	local hpTrail = mk("Frame", { BackgroundColor3 = WHITE, BackgroundTransparency = 0.5, Size = UDim2.fromScale(1, 1), ZIndex = 10 }, hpTrack)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, hpTrail)
-	local hpFill = mk("Frame", { BackgroundColor3 = GOOD, Size = UDim2.fromScale(1, 1), ZIndex = 11 }, hpTrack)
+	local hpFill = mk("Frame", { BackgroundColor3 = HPRED, Size = UDim2.fromScale(1, 1), ZIndex = 11 }, hpTrack)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, hpFill)
 	self.Hp, self.HpStroke, self.HpNum, self.HpTrail, self.HpFill = hp, hpStroke, hpNum, hpTrail, hpFill
+	self.Heart = hpHeart
 	self.HpTrailFrac = 1
 	self.HpColorFrac = 1
 	return self
@@ -248,6 +265,9 @@ function EventHUD:_line(target: number, dt: number, trail: boolean)
 end
 
 function EventHUD:Step(dt: number)
+	if not self.Root then
+		return -- no pill
+	end
 	self.T += dt
 	local mode, id = self:_decide()
 	if mode ~= self.Mode or id ~= self.Id then
@@ -270,9 +290,9 @@ function EventHUD:Step(dt: number)
 		if paused then
 			self:_chip("Paused", SOFT)
 		elseif kind == "Good" then
-			self:_chip("\u{25CF} Bonus", GOOD)
+			self:_chip("Bonus", GOOD)
 		elseif kind == "Bad" then
-			self:_chip("\u{25B2} Danger", BAD)
+			self:_chip("Danger", BAD)
 		else
 			self:_chip("", nil)
 		end
@@ -284,7 +304,7 @@ function EventHUD:Step(dt: number)
 		setSlot(self.Value, "")
 		setSlot(self.Extra, "starts in " .. clock(left))
 		setProp(self.Extra, "TextColor3", SOFT)
-		self:_chip(if ev.Good then "\u{25CF} Bonus" else "\u{25B2} Danger", if ev.Good then GOOD else BAD)
+		self:_chip(if ev.Good then "Bonus" else "Danger", if ev.Good then GOOD else BAD)
 		-- a soft glow of the outline in the event's colour
 		setProp(self.Stroke, "Color", self.Accent)
 		self.Stroke.Transparency = 0.35 + 0.35 * (0.5 + 0.5 * math.cos(self.T * 5))
@@ -320,7 +340,7 @@ function EventHUD:Step(dt: number)
 		local enraged = m and m:GetAttribute("Enraged") == true
 		local stunned = m and m:GetAttribute("Act") == "Stun"
 		if stunned then
-			self:_chip("Stunned \u{00D7}2", AMBER)
+			self:_chip("Stunned x2", AMBER)
 		elseif enraged then
 			self:_chip("Enraged", BAD)
 		else
@@ -336,7 +356,8 @@ function EventHUD:Title(title: string, sub: string, color: Color3, _tag: string?
 	self.TitleToken += 1
 	local my = self.TitleToken
 	setText(self.BigTitle, title)
-	setText(self.BigSub, sub)
+	setText(self.BigDrop, title)
+	setText(self.BigSub, string.upper(sub))
 	self.BigTitle.TextColor3 = color
 	local band = self.Band
 	band.GroupTransparency = 1
@@ -358,8 +379,16 @@ function EventHUD:Health(health: number, maxHealth: number, show: boolean, dt: n
 	-- the colour slides from green to amber to red
 	self.HpColorFrac += (frac - self.HpColorFrac) * ease(dt, 8)
 	local cf = self.HpColorFrac
-	local col = if cf > 0.5 then AMBER:Lerp(GOOD, math.clamp((cf - 0.5) / 0.25, 0, 1)) else BAD:Lerp(AMBER, math.clamp((cf - 0.2) / 0.3, 0, 1))
-	setProp(self.HpFill, "BackgroundColor3", col)
+	local _ = cf -- (UI pass 2026-11-22: the fill stays red, the kit's health colour)
+	setProp(self.HpFill, "BackgroundColor3", HPRED)
+	if self.Heart.Image == "" then
+		local ui = ReplicatedStorage:FindFirstChild("UiIcons")
+		local hid = if ui then ui:GetAttribute("heart") else nil
+		if typeof(hid) == "string" and hid ~= "" then
+			self.Heart.Image = hid
+			self.Heart.Visible = true
+		end
+	end
 	self.HpTrailFrac = if self.HpTrailFrac > frac then math.max(frac, self.HpTrailFrac - 0.5 * dt) else frac
 	setProp(self.HpTrail, "Size", UDim2.fromScale(self.HpTrailFrac, 1))
 	setText(self.HpNum, tostring(math.ceil(health)))
@@ -376,7 +405,7 @@ function EventHUD:HealthHit()
 	local s = self.HpStroke
 	s.Color = BAD
 	s.Transparency = 0.2
-	TweenService:Create(s, TweenInfo.new(0.45, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Color = WHITE, Transparency = 0.86 }):Play()
+	TweenService:Create(s, TweenInfo.new(0.45, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Color = BLACK, Transparency = 0 }):Play()
 end
 
 return EventHUD

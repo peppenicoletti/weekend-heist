@@ -23,6 +23,14 @@ local WeaponModels = require(ReplicatedStorage.Shared.Weapons.WeaponModels)
 local LoopState = require(script.Parent.LoopState)
 local ToolSystem = require(script.Parent.ToolSystem)
 local EnemySystem = require(script.Parent.EnemySystem)
+-- Economy v5 (Agent A, 2026-11-16): prices follow the crew factor (def.Cost, Economy.Track in WeaponConfig); a player who
+-- comes back within Economy.RejoinSeconds gets their weapons back (RejoinCache).
+local Economy = require(ReplicatedStorage.Shared.Economy)
+local ShopPrice = require(ReplicatedStorage.Shared:WaitForChild("ShopPrice")) -- the VIP price (B, 2026-11-21)
+local RejoinCache = require(script.Parent.RejoinCache)
+-- (B, 2026-12-19, record B-2026-12-18-rack-viewer) Shared/ReleaseFlags.RackV2: the rack viewer's Robux INSTANT of a weapon
+-- (Systems/MatchToolShop): Owns, GrantInstant, and BuyOrEquip waits for an open INSTANT window. Off: nothing changes.
+local RACK_V2 = (require(ReplicatedStorage.Shared:WaitForChild("ReleaseFlags")) :: any).RackV2 == true
 
 local IS_STUDIO = RunService:IsStudio()
 local MAX_EVENTS = 30 -- WeaponUse events accepted per player per second (the AR fires 10 a second)
@@ -205,6 +213,41 @@ local function spread(aim: Vector3, degrees: number): Vector3
 	return (cf * CFrame.Angles(math.sin(a) * r, math.cos(a) * r, 0)).LookVector
 end
 
+-- The Royal Flush's card (Agent B, 2026-11-20, Black Market): a ray that goes through up to `pierce` more enemies,
+-- each one taking `falloff` x the damage of the one before; a wall stops it. Returns where it ends, the enemies hit and
+-- the damage dealt.
+local pierceKills = 0 -- (Agent A, 2026-11-22) knock-outs by the cards of one shot, for the client's kill marker
+local function pierceRay(player: Player, from: Vector3, dir: Vector3, range: number, pierce: number, falloff: number, damage: number): (Vector3, number, number)
+	local params = rayParams(player)
+	local skip = table.clone(params.FilterDescendantsInstances)
+	local origin, left, dmg, hits, dealt = from, range, damage, 0, 0
+	for _ = 0, pierce do
+		local result = workspace:Raycast(origin, dir * left, params)
+		if not result then
+			return origin + dir * left, hits, dealt
+		end
+		local enemy = EnemySystem.FromPart(result.Instance)
+		if not enemy then
+			return result.Position, hits, dealt
+		end
+		EnemySystem.Damage(enemy, dmg, player)
+		if enemy.Dead then
+			pierceKills += 1
+		end
+		hits += 1
+		dealt += dmg
+		dmg *= falloff
+		table.insert(skip, enemy.Model)
+		params.FilterDescendantsInstances = skip
+		left -= (result.Position - origin).Magnitude
+		origin = result.Position
+		if left <= 0.5 then
+			return origin, hits, dealt
+		end
+	end
+	return origin, hits, dealt
+end
+
 local function stopReload(st: State)
 	st.ReloadUntil = 0
 	st.ReloadId = nil
@@ -249,6 +292,18 @@ function WeaponSystem.AddPlayer(player: Player)
 	if devAll() then
 		st.Selected = WeaponConfig.Weapons[1].Id
 	end
+	-- back within Economy.RejoinSeconds: the weapons it owned and its selected one
+	local saved = RejoinCache.Take(player.UserId, "Weapons")
+	if typeof(saved) == "table" then
+		for id, owned in saved.Owned or {} do
+			if owned == true and WeaponConfig.ById[id] then
+				st.Owned[id] = true
+			end
+		end
+		if typeof(saved.Selected) == "string" and st.Owned[saved.Selected] then
+			st.Selected = saved.Selected
+		end
+	end
 	states[player] = st
 	publish(player, st)
 	player.CharacterAdded:Connect(function(character)
@@ -261,12 +316,72 @@ function WeaponSystem.AddPlayer(player: Player)
 	end)
 end
 
+-- (Agent A, 2026-11-30, record A-2026-11-30-quit-points-data-safety, heist save slots) called with a leaving player's weapons, before they are dropped
+local leaveHook: ((Player, { [string]: any }?) -> ())? = nil
 function WeaponSystem.RemovePlayer(player: Player)
 	local st = states[player]
 	if st then
+		RejoinCache.Put(player.UserId, "Weapons", { Owned = table.clone(st.Owned), Selected = st.Selected })
+		local hook = leaveHook -- (A, 2026-11-30) Systems/HeistSave keeps this for the leave save
+		if hook then
+			pcall(hook, player, WeaponSystem.Export(player))
+		end
 		clearHeld(st)
 	end
 	states[player] = nil
+end
+
+-- a weapon given for free (B, 2026-11-20, record B-2026-11-20-difficulty-balance: the Baseball Bat on HARD / IMPOSSIBLE):
+-- owned and selected if nothing is; false if already owned
+function WeaponSystem.Grant(player: Player, id: string): boolean
+	local st = states[player]
+	local def = WeaponConfig.ById[id]
+	if not st or not def or st.Owned[id] then
+		return false
+	end
+	st.Owned[id] = true
+	if not st.Selected then
+		st.Selected = id
+	end
+	publish(player, st)
+	return true
+end
+
+-- (B, 2026-12-19, record B-2026-12-18-rack-viewer) does the player own this weapon; nil: no state for the player here
+-- (Systems/MatchToolShop)
+function WeaponSystem.Owns(player: Player, id: string): boolean?
+	local st = states[player]
+	if not st then
+		return nil
+	end
+	return owns(st, id)
+end
+
+-- (B, 2026-12-19, record B-2026-12-18-rack-viewer) RACK V2: a Robux INSTANT (Systems/MatchToolShop, THIS MATCH ONLY): ids
+-- owned for this heist like a token buy (never saved as owned), selectId selected and put in the hand as a buy does.
+-- False when RackV2 is off, there is no state here or selectId is unknown. No yields.
+function WeaponSystem.GrantInstant(player: Player, ids: { string }, selectId: string): boolean
+	local st = states[player]
+	if not RACK_V2 or not st or not WeaponConfig.ById[selectId] then
+		return false
+	end
+	for _, id in ids do
+		if WeaponConfig.ById[id] then
+			st.Owned[id] = true
+		end
+	end
+	if st.Selected ~= selectId then
+		stopReload(st)
+		st.Selected = selectId
+	end
+	if st.Out or player:GetAttribute("InLobby") == true then
+		attachHeld(player, st)
+		publish(player, st)
+	else
+		WeaponSystem.SetOut(player, true)
+	end
+	fire("Bought", player, selectId, {})
+	return true
 end
 
 -- out: the selected weapon in the hand (the collection tool hidden) or away (the tool back)
@@ -275,8 +390,11 @@ function WeaponSystem.SetOut(player: Player, out: boolean)
 	if not st then
 		return
 	end
+	if out and player:GetAttribute("InLobby") == true then
+		return -- (B, 2026-11-25) no weapon in the hand in the hideout lobby (the client's Q is already off there: InMenu)
+	end
 	if out and not (st.Selected and owns(st, st.Selected)) then
-		LoopState.Notify(player, "No weapon yet: buy one at the ARMORY")
+		LoopState.Notify(player, "No weapon yet: buy one at the ARMORY", "bad")
 		return
 	end
 	if st.Out == out then
@@ -300,17 +418,46 @@ function WeaponSystem.BuyOrEquip(player: Player, id: unknown)
 		return
 	end
 	if not owns(st, id) then
-		if not LoopState.TrySpendTokens(player, def.Cost) then
-			LoopState.Notify(player, string.format("Not enough tokens: %s costs %d", def.Name, def.Cost))
+		-- Black Market gear (Agent B, 2026-11-20, record B-2026-11-20-black-market-gear): unlocked with gems in the lobby,
+		-- then bought after the weapon before it (the Royal Flush after the Casino Pistol)
+		if def.BlackMarket and not (require(script.Parent.GearSystem) :: any).Owns(player, id) then
+			LoopState.Notify(player, string.format("Locked: unlock the %s in the lobby's Black Market first", def.Name), "bad:locked")
+			return
+		end
+		-- in order, like the tools (B, 2026-11-21, record B-2026-11-21-armory-like-racks; user: the weapons like the
+		-- equipment): the weapon before this one must be owned (it was the Royal Flush only)
+		local before = WeaponConfig.Weapons[def.Number - 1]
+		if before and not owns(st, before.Id) then
+			LoopState.Notify(player, string.format("Locked: buy the %s first", before.Name), "bad:locked")
+			return
+		end
+		if LoopState.PurchaseRefused(player, "Weapon", id) then -- the tutorial (A, 2026-11-22)
+			return
+		end
+		-- (B, 2026-12-19, record B-2026-12-18-rack-viewer) RACK V2: Roblox's window for this weapon's INSTANT is open (the
+		-- rack viewer): no token buy meanwhile, so one weapon is never paid twice. Required here, as ToolSystem does.
+		if RACK_V2 then
+			local okM, MatchToolShop = pcall(require, script.Parent:FindFirstChild("MatchToolShop") :: any)
+			if okM and type(MatchToolShop) == "table" and MatchToolShop.IsPromptOpen(player, id) then
+				LoopState.Notify(player, "Finish the Robux purchase first", "bad")
+				return
+			end
+		end
+		local cost = ShopPrice.For(player, def.Cost) -- VIP: 20% off (B, 2026-11-21)
+		if not LoopState.TrySpendTokens(player, cost) then
+			LoopState.Notify(player, string.format("Not enough tokens: %s costs %s", def.Name, Economy.Format(cost)), "bad:tokens")
 			return
 		end
 		st.Owned[id] = true
-		LoopState.Notify(player, string.format("%s bought! Q: in / out", def.Name))
+		-- (B, 2026-11-27, release review #4) {WEAPON_KEY}: the HUD writes this player's Slot2 control (was "%s bought! Q:
+		-- in / out"); the hint in brackets is the notice's detail line, so the headline stays "<WEAPON> BOUGHT!"
+		LoopState.Notify(player, string.format("%s bought! ({WEAPON_KEY}: in / out)", def.Name), "good")
 		fire("Bought", player, id, {})
 	elseif st.Selected == id and st.Out then
+		LoopState.Notify(player, def.Name .. " is already in your hands", "info") -- (Agent A, 2026-11-22: it was silent)
 		return
 	else
-		LoopState.Notify(player, def.Name .. " equipped (Q)")
+		LoopState.Notify(player, def.Name .. " equipped ({WEAPON_KEY})", "good") -- (B, 2026-11-27, release review #4) was "(Q)"
 	end
 	if st.Selected ~= id then
 		stopReload(st)
@@ -361,7 +508,7 @@ local function attack(player: Player, st: State, aim: unknown, eye: unknown)
 		if enemy and point then
 			EnemySystem.Damage(enemy, def.Damage, player)
 			local back = Vector3.new(from.X - point.X, 0, from.Z - point.Z)
-			fire("Swing", player, def.Id, { Hit = point, Normal = if back.Magnitude > 0.1 then back.Unit else nil, Combo = st.Combo, Enemy = true, Dmg = def.Damage })
+			fire("Swing", player, def.Id, { Hit = point, Normal = if back.Magnitude > 0.1 then back.Unit else nil, Combo = st.Combo, Enemy = true, Kill = enemy.Dead == true, Dmg = def.Damage })
 			return
 		end
 		local hit = workspace:Raycast(from, dir * def.Range, rayParams(player))
@@ -379,6 +526,32 @@ local function attack(player: Player, st: State, aim: unknown, eye: unknown)
 	end
 	st.Ammo[def.Id] = ammo - 1
 	st.NextAttack = math.max(now - FIRE_SLACK, st.NextAttack) + (def.FireDelay or 0.2)
+	if def.Rig == "RoyalFlush" then
+		-- the Royal Flush (Agent B, 2026-11-20, Black Market): every card goes through up to Pierce more enemies; every
+		-- FlushEvery-th shot fans out FlushCards cards (FlushDamage each, FlushSpread degrees apart, around world up)
+		local count = ((st :: any).FlushCount or 0) + 1
+		local isFlush = (def.FlushEvery or 0) > 0 and count >= (def.FlushEvery or 0)
+		;(st :: any).FlushCount = if isFlush then 0 else count
+		local n = if isFlush then def.FlushCards or 5 else 1
+		local cards, anyHit, total = {}, 0, 0
+		pierceKills = 0
+		for k = 1, n do
+			local yaw = if isFlush then math.rad((k - (n + 1) / 2) * (def.FlushSpread or 4)) else 0
+			local d = spread(CFrame.fromAxisAngle(Vector3.yAxis, yaw):VectorToWorldSpace(dir), def.Spread or 0)
+			local to, hits, dealt = pierceRay(player, from, d, def.Range, def.Pierce or 0, def.PierceFalloff or 0.7, if isFlush then def.FlushDamage or def.Damage else def.Damage)
+			table.insert(cards, { To = to, Hits = hits })
+			anyHit += hits
+			total += dealt
+		end
+		local mid = cards[math.ceil(n / 2)]
+		fire("Shot", player, def.Id, { To = mid.To, Hit = (mid.Hits or 0) > 0, Cards = cards, Flush = isFlush, Card = ammo, Enemy = anyHit > 0, Kill = pierceKills > 0, Dmg = if anyHit > 0 then math.floor(total + 0.5) else nil })
+		if ammo - 1 <= 0 then
+			startReload(player, st, def)
+		else
+			publish(player, st)
+		end
+		return
+	end
 	local shot = spread(dir, def.Spread or 0)
 	local result = workspace:Raycast(from, shot * def.Range, rayParams(player))
 	local to = if result then result.Position else from + shot * def.Range
@@ -387,7 +560,7 @@ local function attack(player: Player, st: State, aim: unknown, eye: unknown)
 		EnemySystem.Damage(enemy, def.Damage, player)
 	end
 	-- Card: which round this was (the card fan throws card 5 first, then 4 ... 1)
-	fire("Shot", player, def.Id, { To = to, Hit = result ~= nil, Normal = if result then result.Normal else nil, Card = ammo, Enemy = enemy ~= nil, Dmg = if enemy then def.Damage else nil })
+	fire("Shot", player, def.Id, { To = to, Hit = result ~= nil, Normal = if result then result.Normal else nil, Card = ammo, Enemy = enemy ~= nil, Kill = enemy ~= nil and enemy.Dead == true, Dmg = if enemy then def.Damage else nil })
 	if ammo - 1 <= 0 then
 		startReload(player, st, def) -- empty: reloads by itself
 	else
@@ -397,6 +570,9 @@ end
 
 -- action: "Toggle" | "Holster" | "Attack" | "Reload"; aim: camera direction (unit); eye: the client's head position
 function WeaponSystem.Input(player: Player, action: unknown, aim: unknown?, eye: unknown?)
+	if player:GetAttribute("Downed") == true then -- (Agent A, 2026-11-22) a downed player waits for a revive
+		return
+	end
 	local st = states[player]
 	if not st then
 		return
@@ -441,6 +617,46 @@ end
 function WeaponSystem.IsOut(player: Player): boolean
 	local st = states[player]
 	return st ~= nil and st.Out
+end
+
+-- (Agent A, 2026-11-30, record A-2026-11-30-quit-points-data-safety, heist save slots): Systems/HeistSave only
+function WeaponSystem.SetLeaveHook(fn: ((Player, { [string]: any }?) -> ())?)
+	leaveHook = fn
+end
+-- the weapons a player owns (a sorted list of ids) and the selected one (nil: no state here)
+function WeaponSystem.Export(player: Player): { [string]: any }?
+	local st = states[player]
+	if not st then
+		return nil
+	end
+	local ids: { string } = {}
+	for id, owned in st.Owned do
+		if owned then
+			table.insert(ids, id)
+		end
+	end
+	table.sort(ids)
+	return { Owned = ids, Selected = st.Selected }
+end
+-- those weapons put back on a player of a continued heist (ids this version does not know are left out; full
+-- magazines, the weapon away). False: no state here.
+function WeaponSystem.Restore(player: Player, owned: any, selected: any): boolean
+	local st = states[player]
+	if not st then
+		return false
+	end
+	if type(owned) == "table" then
+		for _, id in owned do
+			if type(id) == "string" and WeaponConfig.ById[id] then
+				st.Owned[id] = true
+			end
+		end
+	end
+	if type(selected) == "string" and st.Owned[selected] then
+		st.Selected = selected
+	end
+	publish(player, st)
+	return true
 end
 
 return WeaponSystem

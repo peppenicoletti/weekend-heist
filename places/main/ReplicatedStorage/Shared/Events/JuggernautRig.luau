@@ -15,6 +15,8 @@
 --       Act "Stun":   ActAt (= the charge's end), ActDur: the charge's impact, then the Stun loop (stars).
 --       Act "Fire":   ActAt, ActW (lead), ActF (firing), ActR: zone, then both guns from the clip's 1.125 s to 2.792 s.
 --       Act "Death":  ActAt: plays once and holds.
+--       Act "Roar":   ActAt (sent a little ahead), ActDur: the Roar clip once, its lean held when ActDur is longer (A, 2026-11-17: the entrance cutscene; the clip is
+--                     hand-authored, JuggernautAnimData.Roar, not from the package).
 --     Hit(rig) overlays the HitReaction clip (sparks off the shield) when nothing else is playing, at most every 1.2 s.
 --   * A parked VFX piece (its joint back at rest) is hidden on this client (LocalTransparencyModifier): the chest only hides
 --     them while the body stands upright, not when it slams, falls or lies dead.
@@ -184,6 +186,9 @@ local function fitTelegraphs(rig: Rig)
 	end
 end
 
+-- (A) a Roar longer than its clip holds the lean: this span of the clip, played back and forth so it keeps shaking
+local ROAR_HOLD = { 1.05, 1.25 }
+
 -- the action's clip and time (or nil) from the server's attributes
 local function action(rig: Rig, now: number): (string?, number, string?)
 	local m = rig.Model
@@ -239,6 +244,30 @@ local function action(rig: Rig, now: number): (string?, number, string?)
 		return nil, 0, act
 	elseif act == "Death" then
 		return "Death", e, act
+	elseif act == "Roar" then
+		-- (A) ActAt may be a little ahead (the server sends the cue early): nothing until then. The clip plays once; an
+		-- ActDur longer than the clip holds its lean (ROAR_HOLD) for the difference, then recovers.
+		local roar = CLIPS.Roar
+		local dur = (m:GetAttribute("ActDur") or (if roar then roar.Length else 1.6)) :: number
+		if e < 0 then
+			return nil, 0, nil
+		end
+		if roar and e < dur then
+			local hold = dur - roar.Length
+			if hold <= 0 then
+				return "Roar", e / dur * roar.Length, act
+			end
+			local h1, h2 = ROAR_HOLD[1], ROAR_HOLD[2]
+			if e <= h2 then
+				return "Roar", e, act
+			elseif e < h2 + hold then
+				local cycles = math.max(1, math.floor(hold / (2 * (h2 - h1)) + 0.5))
+				local ph = ((e - h2) / hold * cycles * 2) % 2 -- 0..2 for each back-and-forth
+				return "Roar", h2 - (h2 - h1) * (if ph < 1 then ph else 2 - ph), act
+			end
+			return "Roar", e - hold, act
+		end
+		return nil, 0, act
 	end
 	return nil, 0, nil
 end

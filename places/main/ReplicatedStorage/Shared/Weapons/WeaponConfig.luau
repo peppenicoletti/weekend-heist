@@ -43,7 +43,9 @@ export type WeaponDef = {
 	ReloadTime: number?, -- Gun: seconds
 	Spread: number?, -- Gun: degrees (random cone around the aim)
 	Thrown: string?, -- "Card": every round is a card of the fan that flies off (WeaponController throwCard)
-	Rig: string?, -- "CasinoPistol": moving parts + the package's effects (Shared.Weapons.CasinoPistolFX)
+	Rig: string?, -- "CasinoPistol": moving parts + the package's effects (Shared.Weapons.CasinoPistolFX); "RoyalFlush": baked clips (Shared.Weapons.RoyalFlushFX)
+	BlackMarket: boolean?, -- Agent B 2026-11-20: needs its Black Market unlock (Shared/GearConfig) to be bought
+	Pierce: number?, PierceFalloff: number?, FlushEvery: number?, FlushCards: number?, FlushDamage: number?, FlushSpread: number?, -- the Royal Flush
 	Sounds: { [string]: SoundDef },
 }
 
@@ -142,14 +144,14 @@ WeaponConfig.Weapons = {
 			-- 0.2 s: 4.0 / 4.9 / 5.5), cut at 0.24 s before the echo, little pitch spread. Dropped: 9114719551 (strong echoes
 			-- 0.1 / 0.25 / 0.45 s in, sounded like a double shot) and 9114715210 (thin, half the energy).
 			Shot = {
-				Id = "", Volume = 0.5, Cut = 0.24, Jitter = 0.03, Search = "9mm pistol single shot",
+				Id = "", Volume = 0.42, Cut = 0.24, Jitter = 0.03, Search = "9mm pistol single shot",
 				Ids = { "rbxassetid://9114716907", "rbxassetid://9114716927", "rbxassetid://9114689054" },
 				Gains = { 1, 0.82, 0.72 },
 				Source = "Creator Store, Roblox-licensed (Pro Sound Effects): Gun Live Ammunition 302 / 202 (SFX) (9mm Beretta, full flash singles) and Gun 9 Mm 302 (SFX) (9mm Beretta blanks, close-up), found 2026-11-16",
 			},
 			-- the gold chip casing landing (0.3 s after every third shot)
 			Casing = {
-				Id = "rbxassetid://9113850236", Volume = 0.12, Start = 0.14, Cut = 0.35, Speed = 1.15, Search = "coin throw clink",
+				Id = "rbxassetid://9113850236", Volume = 0.2, Start = 0.14, Cut = 0.35, Speed = 1.15, Search = "coin throw clink",
 				Source = "Creator Store, Roblox-licensed (Pro Sound Effects): Coin Throws 9 (SFX), found 2026-11-16",
 			},
 			-- reload markers (CasinoPistolFX): magazine out, magazine in, then the slide and the 777 jackpot
@@ -179,6 +181,48 @@ WeaponConfig.Weapons = {
 			},
 		},
 	},
+	{
+		-- Black Market (Agent B, 2026-11-20, record B-2026-11-20-black-market-gear): unlocked for good with gems (Shared/
+		-- GearConfig), then bought on the armory after the Casino Pistol. The user's "Royal Flush" card gun: every card goes
+		-- through up to Pierce more enemies (PierceFalloff of the damage each time); every FlushEvery-th shot fans out
+		-- FlushCards cards (FlushDamage each, FlushSpread degrees apart). One guard: ~83 damage a second against the Casino
+		-- Pistol's ~68 (12 x 20 over 12 x 0.143 + 1.8 s), about x1.22, counting 2-3 flush cards on one guard; more on a group
+		-- (user: "piu forti ma in modo bilanciato"). Model: ReplicatedStorage.Assets.Weapons.RoyalFlush.
+		Id = "RoyalFlush", Number = 4, Name = "ROYAL FLUSH", Cost = 130000, BlackMarket = true,
+		Desc = "Cards that go through guards; every 5th shot is a five-card flush",
+		Kind = "Gun", Rig = "RoyalFlush", Color = Color3.fromRGB(255, 40, 70),
+		Damage = 28, Range = 200, FireDelay = 0.18, Auto = true, MagSize = 10, ReloadTime = 1.6, Spread = 1.2,
+		Pierce = 2, PierceFalloff = 0.7, FlushEvery = 5, FlushCards = 5, FlushDamage = 12, FlushSpread = 4,
+		Sounds = {
+			Shot = {
+				Id = "", Volume = 0.45, Search = "short whoosh",
+				Ids = { "rbxassetid://15675028888", "rbxassetid://15675012262", "rbxassetid://15675024286" },
+				Source = "Creator Store, Roblox-licensed (Roblox): Roblox_UI_Whoosh_02 / 04 / 01 (the card fan's takes)",
+			},
+			Hit = {
+				Id = "", Volume = 0.9, Cut = 0.3, Search = "paper slap",
+				Ids = { "rbxassetid://9117232502", "rbxassetid://9117232502" }, Starts = { 0.38, 0.9 },
+				Source = "Creator Store, Roblox-licensed (Pro Sound Effects): Paper Slap 2 (SFX) (the card fan's takes)",
+			},
+			Flush = {
+				Id = "rbxassetid://9119220470", Volume = 0.5, Start = 0.1, Search = "slot machine jackpot", -- (A, 2026-11-29 sound pass) flush = Slot Machine 17 coins-in blip (was 9119220620 at .45)
+				Source = "Creator Store, Roblox-licensed (Pro Sound Effects): Slot Machine 17 (SFX)",
+			},
+			Reload = {
+				Id = "", Volume = 0.6, Search = "deck of cards shuffle",
+				Ids = { "rbxassetid://9114035590", "rbxassetid://9114035710" },
+				Source = "Creator Store, Roblox-licensed (Pro Sound Effects): Deck Of Cards 6 / 9 (SFX) (the card fan's takes)",
+			},
+			Empty = {
+				Id = "rbxassetid://9118107443", Volume = 0.45, Start = 0.12, Speed = 1.2, Search = "card slide",
+				Source = "Creator Store, Roblox-licensed (Pro Sound Effects): Record Sleeve Pulled Out Back In 16 (SFX), faster",
+			},
+			Equip = {
+				Id = "rbxassetid://9118104432", Volume = 0.5, Start = 0.1, Speed = 1.1, Search = "card slide out",
+				Source = "Creator Store, Roblox-licensed (Pro Sound Effects): Record Sleeve Pulled Out Back In 22 (SFX), faster",
+			},
+		},
+	},
 } :: { WeaponDef }
 
 WeaponConfig.ById = {} :: { [string]: WeaponDef }
@@ -186,8 +230,21 @@ for _, def in WeaponConfig.Weapons do
 	WeaponConfig.ById[def.Id] = def
 end
 
+-- Economy v5 (Agent A, 2026-11-16, user's deep rebalance; record A-2026-11-16-economy-rebalance): prices come from
+-- Shared.Economy.Weapons and follow the crew's price factor (Economy.Track). Before: 250 / 1500 / 4000.
+local Economy = require(script.Parent.Parent:WaitForChild("Economy"))
+for _, def in WeaponConfig.Weapons do
+	local price = Economy.Weapons[def.Id]
+	if price then
+		def.Cost = price
+	end
+	Economy.Track(def, "Cost")
+end
+
 -- Studio testing: ReplicatedStorage attribute DevAllWeapons = true gives everyone every weapon (like DevAllTools).
-WeaponConfig.ToggleKey = Enum.KeyCode.Q
+-- (the keys below are kept for reference: since 2026-11-19 the scripts read Shared/Device.Binds, where the weapon is
+-- slot 2: key 2, gamepad D-pad right or Y)
+WeaponConfig.ToggleKey = Enum.KeyCode.Two
 WeaponConfig.ReloadKey = Enum.KeyCode.R
 WeaponConfig.PadToggle = Enum.KeyCode.ButtonY
 WeaponConfig.PadReload = Enum.KeyCode.ButtonB -- ButtonX is a tool grab key (ToolController)

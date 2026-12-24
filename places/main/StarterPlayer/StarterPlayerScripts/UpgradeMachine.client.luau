@@ -20,7 +20,7 @@ local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer
 local casino = workspace:WaitForChild("Casino")
-local remote = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("UpgradeMachine") :: RemoteEvent
+local remote = ReplicatedStorage:WaitForChild("Remotes", math.huge):WaitForChild("UpgradeMachine") :: RemoteEvent
 
 local IDLE_PERIOD = 3.6
 local LENGTH = 2.3

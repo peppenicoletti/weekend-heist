@@ -17,7 +17,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local GRACE = 3.0 -- s after a close in which a purchase still in flight belongs to that session
 local LENGTH = 2.4 -- s, the confirmation's length on the clients (a new one waits for it)
 
-local remotes = ReplicatedStorage:WaitForChild("Remotes")
+local remotes = ReplicatedStorage:WaitForChild("Remotes", math.huge)
 local remote = Instance.new("RemoteEvent")
 remote.Name = "UpgradeMachine"
 remote.Parent = remotes

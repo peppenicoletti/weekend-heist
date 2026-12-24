@@ -294,7 +294,7 @@ local function ensureIK(rig: Rig): IKControl?
 end
 
 -- a gold "777" rising over another player's pistol at the confirm
-local POP_FONT = Font.fromEnum(Enum.Font.GothamBlack)
+local POP_FONT = Font.fromEnum(Enum.Font.FredokaOne)
 local function pop777(at: Vector3)
 	local att = Instance.new("Attachment")
 	att.WorldPosition = at

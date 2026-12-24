@@ -16,21 +16,25 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+-- random pitch 0.92-1.08 on every play (Agent A, 2026-11-21, user: "never make the same action boring")
+local Feedback = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Feedback"))
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
 local player = Players.LocalPlayer
 local assets = ReplicatedStorage:WaitForChild("Assets")
 local sounds = assets:WaitForChild("Sounds")
-local depositFx = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("DepositFx") :: RemoteEvent
+local depositFx = ReplicatedStorage:WaitForChild("Remotes", math.huge):WaitForChild("DepositFx") :: RemoteEvent
 local casino = workspace:WaitForChild("Casino")
 local LoopConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("LoopConfig"))
+-- Economy v5 (Agent A, 2026-11-16): every item kind, cash packs included (Shared.Economy.Kinds), rides the belts
+local Economy = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Economy"))
 
-local TEMPLATES: { [string]: BasePart } = {
-	Cash = assets:WaitForChild("MoneyBundle") :: BasePart,
-	Gold = assets:WaitForChild("GoldBar") :: BasePart,
-	Diamond = assets:WaitForChild("Diamond") :: BasePart,
-}
+local TEMPLATES: { [string]: BasePart } = {}
+for kind, def in Economy.Kinds do
+	local t = assets:WaitForChild(def.Template, 5)
+	TEMPLATES[kind] = if t and t:IsA("BasePart") then t else assets:WaitForChild("MoneyBundle") :: BasePart
+end
 local PAIR_SPACING = 0.5 -- seconds between pairs: both belts feed at the same time (user 2026-11-12), 4 items/s in all
 local SOUND_MERGE = 0.1 -- two items entering together (one per side) make one furnace sound
 local BELT_SPEED = 5 -- studs per second (was 9)
@@ -39,7 +43,12 @@ local ENTER_TIME = 0.2 -- sliding through the slot into the machine
 local ROLLER_RADIUS = 0.35
 local ROLLER_PITCH = 1.07 -- distance between rollers (bump rhythm)
 local HEAT = Color3.fromRGB(255, 150, 70)
-local PACE_MIN, PACE_MAX = 0.8, 1.3 -- visual feed pace at HOT MACHINES x1 / at the top speed, x the old fixed one (user 2026-11-14)
+-- visual feed pace at HOT MACHINES x1 / at the top speed, x the old fixed one (user 2026-11-14). (A, 2026-12-03, record
+-- A-2026-12-03-four-adjustments; user: "when upgrading the furnace don't make it go so much faster animation matter")
+-- the top is 0.96 (was 1.3): the belt runs 1.2x faster at x12 than at x1 (was 1.6x). Visual only: the burn time is the
+-- server's, and an item that would not make it drops nearer the slot (spawnItem).
+local PACE_MIN, PACE_MAX = 0.8, 0.96
+local BELT_HEAR = 34 -- studs: the paper flop of items landing on a belt is heard this close to the machine (fades out)
 local MIN_RIDE = 0.35 -- seconds: with less burn time left than this, nothing more drops onto the belts
 local SLOT_OUT = 0.1 -- an evolved machine's intake slot face sits this far out from its side
 local SLOT_GAP = 0.32 -- slot face to the belt's inner end, as on v1 (face at 2.08, belt from 2.4)
@@ -77,11 +86,14 @@ type Feed = {
 	Speed: number, -- belt speed of the last pair (the rollers spin with it)
 	OnChange: (() -> ())?,
 }
-type Item = { Part: BasePart, Kind: string, Line: Line, T: number, Size: Vector3, Color: Color3, Yaw: number, Done: boolean, Burst: boolean, Q: Feed?, Start: Vector3, Speed: number }
+type Item = { Part: BasePart, Kind: string, Line: Line, T: number, Size: Vector3, Color: Color3, Yaw: number, Done: boolean, Burst: boolean, Q: Feed?, Start: Vector3, Speed: number, Landed: boolean? }
 
 local lineCache: { [Model]: { Line } } = {}
 local items: { Item } = {}
-local pool: { [string]: { BasePart } } = { Cash = {}, Gold = {}, Diamond = {} }
+local pool: { [string]: { BasePart } } = {}
+for kind in Economy.Kinds do
+	pool[kind] = {}
+end
 local fxFolder = Instance.new("Folder")
 fxFolder.Name = "DepositFx"
 fxFolder.Parent = workspace
@@ -168,6 +180,7 @@ local function linesFor(machine: Model): { Line }?
 				for i = 1, 4 do
 					local v = (sounds:WaitForChild("FurnaceFeed") :: Sound):Clone()
 					v.Name = "FeedVoice" .. i
+					v.SoundGroup = Feedback.groupFor(nil) -- (A, 2026-11-29 sound pass) SFX group (template has it too)
 					v.RollOffMode = Enum.RollOffMode.InverseTapered
 					v.RollOffMinDistance = 10
 					v.RollOffMaxDistance = 80
@@ -244,15 +257,16 @@ local function release(item: Item)
 	table.insert(pool[item.Kind], item.Part)
 end
 
-local function playFeed(line: Line, kind: string)
+local function playFeed(line: Line, kind: string, ladder: number)
 	line.VoiceCursor += 1
 	local voice = line.Voices[(line.VoiceCursor - 1) % #line.Voices + 1]
 	local previous = line.Voices[(line.VoiceCursor - 2) % #line.Voices + 1]
 	if previous ~= voice and previous.IsPlaying then
 		TweenService:Create(previous, TweenInfo.new(0.08), { Volume = 0 }):Play() -- short choke: crisp, not muddy
 	end
-	local pitch = if kind == "Gold" then 0.88 elseif kind == "Diamond" then 1.18 else 1
-	voice.PlaybackSpeed = pitch * (0.94 + math.random() * 0.14)
+	local def = Economy.Kinds[kind]
+	local pitch = if kind == "Gold" then 0.88 elseif kind == "Diamond" then 1.18 elseif def and def.Spots > 1 then 0.94 else 1
+	voice.PlaybackSpeed = pitch * Feedback.pitch() * 2 ^ (ladder / 12) -- (A, 2026-11-29 sound pass) +1 semitone per consecutive item
 	voice.Volume = (sounds.FurnaceFeed :: Sound).Volume * (0.85 + math.random() * 0.3)
 	voice.TimePosition = 0
 	voice:Play()
@@ -263,7 +277,9 @@ local function playFeed(line: Line, kind: string)
 	end)
 end
 
-local lastFeedSound = -math.huge
+-- (A, 2026-11-29 sound pass) merge and pitch ladder are per furnace mouth (was one global 0.1 s merge): players no longer
+-- starve each other; +1 semitone per consecutive item within 0.6 s, cap +6
+local feedState: { [Instance]: { Sound: number, Item: number, Steps: number } } = {}
 local function burst(line: Line, kind: string)
 	local fx = line.Mouth:FindFirstChild("FxPoint")
 	local k = if reduced() then 0.4 else 1
@@ -284,9 +300,25 @@ local function burst(line: Line, kind: string)
 	line.Mouth.Color = Color3.fromRGB(255, 205, 90)
 	TweenService:Create(line.Mouth, TweenInfo.new(0.25, Enum.EasingStyle.Quad), { Color = Color3.fromRGB(255, 110, 25) }):Play()
 	local now = os.clock()
-	if now - lastFeedSound >= SOUND_MERGE then
-		lastFeedSound = now
-		playFeed(line, kind)
+	local st = feedState[line.Mouth]
+	if not st then
+		for key in feedState do
+			if not key.Parent then
+				feedState[key] = nil
+			end
+		end
+		st = { Sound = -math.huge, Item = -math.huge, Steps = 0 }
+		feedState[line.Mouth] = st
+	end
+	if now - st.Item <= 0.6 then
+		st.Steps = math.min(st.Steps + 1, 6)
+	else
+		st.Steps = 0
+	end
+	st.Item = now
+	if now - st.Sound >= SOUND_MERGE then
+		st.Sound = now
+		playFeed(line, kind, st.Steps)
 	end
 end
 
@@ -299,7 +331,7 @@ local function feedFor(machine: Model): Feed
 	local left = machine:GetAttribute("BurnTimeLeft")
 	local f: Feed = {
 		Machine = machine,
-		Mix = { Cash = 0, Gold = 0, Diamond = 0 },
+		Mix = Economy.EmptyItems(),
 		ServerLeft = if typeof(left) == "number" then left else 0,
 		ServerAt = os.clock(),
 		Predicted = 0,
@@ -336,29 +368,38 @@ local function feedChanged(f: Feed)
 	end
 end
 local function countKinds(kinds: { string }): { [string]: number }
-	local counts = { Cash = 0, Gold = 0, Diamond = 0 }
+	local counts = Economy.EmptyItems()
 	for _, kind in kinds do
-		local k = if kind == "Gold" or kind == "Diamond" then kind else "Cash"
+		local k = if Economy.Kinds[kind] then kind else "Cash"
 		counts[k] += 1
 	end
 	return counts
 end
 local function addMix(f: Feed, counts: { [string]: number }, sign: number)
-	for _, kind in { "Cash", "Gold", "Diamond" } do
+	for kind in Economy.Kinds do
 		f.Mix[kind] = math.max(0, (f.Mix[kind] or 0) + sign * (counts[kind] or 0))
 	end
 end
+local function mixTotal(mix: { [string]: number }): number
+	local total = 0
+	for _, n in mix do
+		total += n
+	end
+	return total
+end
+-- a kind drawn in proportion to the mix (the special ones first, so a lone diamond still shows)
 local function pickKind(f: Feed): string
-	local cash, gold, diamond = f.Mix.Cash or 0, f.Mix.Gold or 0, f.Mix.Diamond or 0
-	local total = cash + gold + diamond
+	local total = mixTotal(f.Mix)
 	if total <= 0 then
 		return "Cash"
 	end
 	local r = math.random() * total
-	if r < gold then
-		return "Gold"
-	elseif r < gold + diamond then
-		return "Diamond"
+	for _, kind in Economy.KindOrder do
+		local n = f.Mix[kind] or 0
+		if r < n then
+			return kind
+		end
+		r -= n
 	end
 	return "Cash"
 end
@@ -385,7 +426,8 @@ end
 local function paceFor(f: Feed): number
 	local s = f.Machine:GetAttribute("BurnSpeed")
 	local speed = if typeof(s) == "number" and f.ServerLeft > 0 then s else ownSpeed()
-	local u = if TOP_SPEED > 1 then math.clamp((speed - 1) / (TOP_SPEED - 1), 0, 1) else 0
+	-- (A, 2026-11-25, furnace rework) on a log scale: the 7 levels grow +50-60% each (x1 .. x12), so every level shows
+	local u = if TOP_SPEED > 1 then math.clamp(math.log(math.max(speed, 1)) / math.log(TOP_SPEED), 0, 1) else 0
 	return PACE_MIN + (PACE_MAX - PACE_MIN) * u
 end
 
@@ -434,8 +476,8 @@ local function spawnFeeds(now: number)
 				feedChanged(f)
 			end
 		end
-		if left <= 0 and f.Riding == 0 and f.Predicted <= 0 and (f.Mix.Cash or 0) + (f.Mix.Gold or 0) + (f.Mix.Diamond or 0) > 0 then
-			f.Mix.Cash, f.Mix.Gold, f.Mix.Diamond = 0, 0, 0 -- burn over: the next one shows its own mix
+		if left <= 0 and f.Riding == 0 and f.Predicted <= 0 and mixTotal(f.Mix) > 0 then
+			f.Mix = Economy.EmptyItems() -- burn over: the next one shows its own mix
 		end
 	end
 end
@@ -481,10 +523,10 @@ local function padUnder(position: Vector3): BasePart?
 	return nil
 end
 local function bagCounts(): { [string]: number }
-	local counts = { Cash = 0, Gold = 0, Diamond = 0 }
-	for _, pair in { { "Cash", "BagCash" }, { "Gold", "BagGold" }, { "Diamond", "BagDiamond" } } do
-		local n = player:GetAttribute(pair[2])
-		counts[pair[1]] = if typeof(n) == "number" then n else 0
+	local counts = Economy.EmptyItems()
+	for kind in Economy.Kinds do
+		local n = player:GetAttribute("Bag" .. kind) -- BagCash, BagGold, BagDiamond, BagPack5, ...
+		counts[kind] = if typeof(n) == "number" then n else 0
 	end
 	return counts
 end
@@ -529,15 +571,19 @@ RunService.Heartbeat:Connect(function()
 	local machine = if pad then casino:FindFirstChild("BurnMachines") and casino.BurnMachines:FindFirstChild(pad:GetAttribute("FeedMachine")) else nil
 	if machine and machine:IsA("Model") and not noPredict[machine] then
 		local counts = bagCounts()
-		local n = counts.Cash + counts.Gold + counts.Diamond
+		local n = mixTotal(counts)
 		if n > 0 then
+			-- (A, 2026-12-03, record A-2026-12-03-four-adjustments; user: "putting to sell the cash") the bag empties onto the
+			-- pad: a dull bag drop, a little lower for a big load
+			Feedback.play("DepositDump", { speed = if n >= 200 then 0.9 else 1 })
 			localFeedAt = now
 			localFeedSkip = true
 			bagAtFeed = space
 			localFeed = { Machine = machine, Counts = counts }
 			local f = feedFor(machine)
-			local money = counts.Cash * LoopConfig.BundleValue + counts.Gold * LoopConfig.Gold.Value + counts.Diamond * LoopConfig.Diamond.Value
-			f.Predicted = money / (LoopConfig.BurnRate * ownSpeed())
+			-- the server's burn time for n items (MachineSystem.batchSeconds), until its own BurnTimeLeft arrives (Economy v5:
+			-- packs are worth far more than BurnRate per second, so money / BurnRate no longer fits)
+			f.Predicted = Economy.BurnSeconds(n, ownSpeed()) -- the server's formula (Shared.Economy, 2026-11-17)
 			f.PredItems = n
 			f.PredAt = now
 			addMix(f, counts, 1)
@@ -560,9 +606,9 @@ local function toCounts(kinds: { [any]: any }): { [string]: number }
 	if kinds[1] ~= nil then
 		return countKinds(kinds :: any)
 	end
-	local counts = { Cash = 0, Gold = 0, Diamond = 0 }
+	local counts = Economy.EmptyItems()
 	for kind, n in kinds do
-		if (kind == "Cash" or kind == "Gold" or kind == "Diamond") and typeof(n) == "number" and n == n then
+		if typeof(kind) == "string" and Economy.Kinds[kind] and typeof(n) == "number" and n == n then
 			counts[kind] = math.clamp(math.floor(n), 0, 1000000)
 		end
 	end
@@ -635,6 +681,21 @@ RunService.RenderStepped:Connect(function(dt)
 			p.Size = item.Size * (0.7 + 0.3 * math.min(1, u * 1.6))
 			p.CFrame = CFrame.new(pos) * CFrame.Angles(0, item.Yaw, (1 - u) * 0.35 * line.Side)
 		elseif t < DROP_TIME + rideTime then
+			if not item.Landed then
+				-- (A, 2026-12-03, record A-2026-12-03-four-adjustments) a soft paper flop as it lands on the belt, near the
+				-- machine only (the cue's Gap merges a pair into one); random pitch through Feedback
+				item.Landed = true
+				local character = player.Character
+				local root = character and character:FindFirstChild("HumanoidRootPart")
+				if root and root:IsA("BasePart") then
+					local near = 1 - (root.Position - item.Start).Magnitude / BELT_HEAR
+					if near > 0 then
+						local def = Economy.Kinds[item.Kind]
+						local heavy = if def and def.Spots > 1 then 0.88 elseif item.Kind == "Gold" then 0.82 else 1
+						Feedback.play("BeltDrop", { volume = math.min(1, near * 1.4), speed = heavy })
+					end
+				end
+			end
 			-- rides the rollers: tiny bump over every roller, a hint of wobble
 			local d = (t - DROP_TIME) * item.Speed
 			local landing = math.max(0, 1 - (t - DROP_TIME) / 0.12) -- squash right after landing

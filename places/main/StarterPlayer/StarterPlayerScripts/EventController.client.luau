@@ -16,17 +16,22 @@
 --     LihFolk AoE telegraph layers) and the slam sends a shock wave. The juggernaut (2026-11-16) is the user's
 --     PoliceJuggernaut, animated with its own VFX by Shared.Events.JuggernautRig (the package's red dashed telegraphs
 --     sit on top of a "Soft" progress fill here); its suppressive FIRE gets bullet hits in the zone and gun sounds, a
---     wasted charge a "STUNNED!" call.
+--     wasted charge a "STUNNED!" call. Its health shows over its head (WH_BossBar: level, HP, damage trail, rage / stun).
 --   * The event HUD (2026-11-16, user: "metti un timer per il prossimo evento, migliora la ui degli eventi rendi tutto piu
 --     fluido e piu tecnico"): the child module EventHUD draws a tactical panel under the vault bar (next-event timer
 --     with a BONUS / HOSTILE forecast, warning countdown, rain timer and take, raid hostiles, boss health), the centre
 --     titles and the health readout; it replaced the old gold banner, big title and health bar. Fades, bars and the red
 --     screen edges ease with dt, so they run at the same speed at any frame rate.
 --   * Out of the game: "YOU'RE OUT" and a spectator camera on the players still in (arrows / A D to switch);
---     GAME OVER screen with the run's numbers and PLAY AGAIN (EventAction "PlayAgain").
+--     GAME OVER screen with the run's numbers, PLAY AGAIN (EventAction "PlayAgain") and RETURN TO LOBBY (EventAction
+--     "Lobby": this player to another server's lobby). Since 2026-11-18 the screen is built by Shared/ResultsPanel, the
+--     same builder as the VICTORY screen (user: "rendi la schermata di vittoria con la stessa gui di quando perdi").
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+-- random pitch 0.92-1.08 on every play (Agent A, 2026-11-21, user: "never make the same action boring")
+local Feedback = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Feedback"))
+local Device = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Device")) :: any -- (B, 2026-12-19, phone UI) the popups on a compact screen
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
@@ -48,12 +53,12 @@ local EventMusic = require(script:WaitForChild("EventMusic"))
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 local camera = workspace.CurrentCamera
-local remotes = ReplicatedStorage:WaitForChild("Remotes")
+local remotes = ReplicatedStorage:WaitForChild("Remotes", math.huge)
 local fx = remotes:WaitForChild("EventFx") :: RemoteEvent
 local action = remotes:WaitForChild("EventAction") :: RemoteEvent
-local state = ReplicatedStorage:WaitForChild("EventState") :: Folder
+local state = ReplicatedStorage:WaitForChild("EventState", math.huge) :: Folder
 
-local FONT = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.Heavy)
+local FONT = Font.fromEnum(Enum.Font.FredokaOne)
 local STUD = "rbxassetid://3014551673" -- the Folk Stud UI stud tile (FolkStudUI)
 local hex = Color3.fromHex
 local PAL: { [string]: { Color3 } } = {
@@ -124,7 +129,33 @@ end
 
 local sfxGroup = SoundService:FindFirstChild("SFX")
 local lastTake: { [string]: number } = {}
-local function play(name: string, at: (Instance | Vector3)?, volMul: number?)
+-- (A, 2026-12-03, record A-2026-12-03-eight-item-list; user: "make sounds less loud and allarming, unboost some basses on
+-- that", "just the raid sounds for now") the GUARD RAID's own sounds: quieter and through a bass cut (EventConfig.RaidSoft)
+local RAID_SOFT = (EventConfig :: any).RaidSoft
+local function raidSoftEq(snd: Sound, on: boolean)
+	local eq = snd:FindFirstChild("WH_RaidSoft")
+	if on and RAID_SOFT and not eq then
+		local e = Instance.new("EqualizerSoundEffect")
+		e.Name = "WH_RaidSoft"
+		e.LowGain = RAID_SOFT.LowGain or -10
+		e.MidGain = RAID_SOFT.MidGain or 0
+		e.HighGain = RAID_SOFT.HighGain or 0
+		e.Parent = snd
+		eq = e
+	end
+	if eq and eq:IsA("EqualizerSoundEffect") then
+		eq.Enabled = on
+	end
+end
+-- (A, 2026-12-04, record A-2026-12-04-sound-mix; user: "anche juggernaut") every event in RaidSoft.Events (the raid and
+-- the juggernaut)
+local function softEvent(id: any): boolean
+	return RAID_SOFT ~= nil and RAID_SOFT.Events ~= nil and typeof(id) == "string" and RAID_SOFT.Events[id] == true
+end
+local function raidSound(name: string): boolean
+	return RAID_SOFT ~= nil and RAID_SOFT.Sounds[name] == true and softEvent(state:GetAttribute("Event"))
+end
+local function play(name: string, at: (Instance | Vector3)?, volMul: number?, speedMul: number?) -- (A, 2026-11-29 sound pass) speedMul = pitch ladder
 	local s = (EventConfig.Sounds :: any)[name]
 	if not s then
 		return
@@ -138,9 +169,14 @@ local function play(name: string, at: (Instance | Vector3)?, volMul: number?)
 	local snd = Instance.new("Sound")
 	snd.SoundId = ids[i]
 	snd.Volume = s.Volume * (volMul or 1)
-	snd.PlaybackSpeed = (s.Speed or 1) * (1 + (math.random() - 0.5) * 0.06)
-	if s.Start or s.Cut then
-		local start = s.Start or 0
+	snd.PlaybackSpeed = (s.Speed or 1) * (speedMul or 1) * Feedback.pitch()
+	if raidSound(name) then -- (A, 2026-12-03) softer in a GUARD RAID (2026-12-04: and a JUGGERNAUT)
+		snd.Volume *= RAID_SOFT.Volume or 1
+		raidSoftEq(snd, true)
+	end
+	if s.Start or s.Starts or s.Cut then
+		-- (A, 2026-11-29 sound pass) Starts (one per id) supported
+		local start = (if s.Starts then s.Starts[i] else nil) or s.Start or 0
 		snd.PlaybackRegionsEnabled = true
 		snd.PlaybackRegion = NumberRange.new(start, start + (s.Cut or 30))
 		snd.TimePosition = start
@@ -241,11 +277,14 @@ end
 local popRow = 0
 local function popup(text: string, color: Color3, size: number?)
 	popRow = (popRow + 1) % 4
-	local l = label(gui, "Popup", text, size or 26, color, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, (popRow - 1.5) * 40, 0.66, 0), Size = UDim2.fromOffset(500, 34), ZIndex = 45 })
+	-- (B, 2026-12-19, phone UI) a compact screen: k = Device.hudScale() on the row's offset, the scale and the rise (the
+	-- 500 x 34 rows were drawn at full size there); k = 1 elsewhere, as before
+	local k = if Device.compact() then Device.hudScale() else 1 -- (B, 2026-12-19, phone UI)
+	local l = label(gui, "Popup", text, size or 26, color, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, (popRow - 1.5) * 40 * k, 0.66, 0), Size = UDim2.fromOffset(500, 34), ZIndex = 45 })
 	local st = l:FindFirstChildOfClass("UIStroke")
-	local scale = new("UIScale", { Scale = 0.5 }, l)
-	TweenService:Create(scale, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
-	TweenService:Create(l, TweenInfo.new(1.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = l.Position - UDim2.fromOffset(0, 70) }):Play()
+	local scale = new("UIScale", { Scale = 0.5 * k }, l)
+	TweenService:Create(scale, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = k }):Play()
+	TweenService:Create(l, TweenInfo.new(1.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = l.Position - UDim2.fromOffset(0, 70 * k) }):Play()
 	task.delay(0.9, function()
 		TweenService:Create(l, TweenInfo.new(0.5), { TextTransparency = 1 }):Play()
 		if st then
@@ -253,6 +292,62 @@ local function popup(text: string, color: Color3, size: number?)
 		end
 	end)
 	Debris:AddItem(l, 1.5)
+end
+
+-- (B, 2026-12-19, phone UI) a compact screen: a rain's drops add up on ONE "+N TOKENS" line at the HUD's scale (a new drop
+-- raises N and pops the line; it fades 1.2 s after the last one) instead of a row per drop, four rows staggered
+-- (B, 2026-12-19, phone UI) one line per kind: a rain mixing tokens and gems keeps a "+N TOKENS" and a "+N GEMS" line (the
+-- second one a row under the first while both show) instead of restarting one line at each change of kind
+local merged: { [string]: any } = {}
+local function mergedPopup(kind: string, value: number, color: Color3, big: boolean)
+	local m = merged[kind]
+	if m and not m.Label.Parent then
+		m = nil
+	end
+	if not m then
+		local k = Device.hudScale()
+		local row = 0 -- (B, 2026-12-19, phone UI) the first row, or the second when the other kind's line holds the first
+		for other, o in merged do
+			if other ~= kind and o.Label.Parent and o.Row == 0 then
+				row = 1
+			end
+		end
+		local l = label(gui, "Popup", "", 26, color, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.66, -math.floor(35 * k) + row * math.floor(36 * k)), Size = UDim2.fromOffset(500, 34), ZIndex = 45 })
+		m = { Label = l, Stroke = l:FindFirstChildOfClass("UIStroke"), Scale = new("UIScale", { Scale = k }, l), Base = k, Kind = kind, Value = 0, Turn = 0, Fades = {}, Row = row }
+		merged[kind] = m
+	end
+	for _, t in m.Fades do
+		t:Cancel()
+	end
+	table.clear(m.Fades)
+	m.Value += value
+	m.Turn += 1
+	local turn = m.Turn
+	m.Label.Text = string.format("+%s %s", fmt(m.Value), if kind == "Token" then "TOKENS" else (if m.Value == 1 then "GEM" else "GEMS"))
+	m.Label.TextTransparency = 0
+	if m.Stroke then
+		m.Stroke.Transparency = 0
+	end
+	m.Scale.Scale = m.Base * (if big then 1.35 else 1.2)
+	TweenService:Create(m.Scale, TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = m.Base }):Play()
+	task.delay(1.2, function()
+		if merged[kind] ~= m or m.Turn ~= turn then -- (B, 2026-12-19, phone UI) per kind
+			return
+		end
+		table.insert(m.Fades, TweenService:Create(m.Label, TweenInfo.new(0.4), { TextTransparency = 1 }))
+		if m.Stroke then
+			table.insert(m.Fades, TweenService:Create(m.Stroke, TweenInfo.new(0.4), { Transparency = 1 }))
+		end
+		for _, t in m.Fades do
+			t:Play()
+		end
+		task.delay(0.45, function()
+			if merged[kind] == m and m.Turn == turn then -- (B, 2026-12-19, phone UI) per kind
+				merged[kind] = nil
+				m.Label:Destroy()
+			end
+		end)
+	end)
 end
 
 -- health readout (EventHUD): shown for a while after a hit
@@ -269,32 +364,29 @@ local function arrowButton(name: string, text: string, x: number): TextButton
 	new("UICorner", { CornerRadius = UDim.new(0, 12) }, b)
 	new("UIStroke", { Thickness = 3, Color = BLACK }, b)
 	gradient(b, PAL.gold)
-	label(b, "T", text, 26, WHITE, { Size = UDim2.fromScale(1, 1), ZIndex = 32 })
+	local tl = label(b, "T", text, 26, WHITE, { Size = UDim2.fromScale(1, 1), ZIndex = 32 })
+	-- (UI pass 2026-11-22) the arrow icon slot (UiIcons.arrow, drawn pointing right); a plain "<" / ">" until it exists
+	local uiIcons = ReplicatedStorage:FindFirstChild("UiIcons")
+	local arrowId = if uiIcons then uiIcons:GetAttribute("arrow") else nil
+	if typeof(arrowId) == "string" and arrowId ~= "" then
+		tl.Text = ""
+		new("ImageLabel", { Name = "Arrow", BackgroundTransparency = 1, Image = arrowId, ScaleType = Enum.ScaleType.Fit, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(30, 30), Rotation = if name == "Prev" then 180 else 0, ZIndex = 33 }, b)
+	end
 	return b
 end
-local prevButton = arrowButton("Prev", "\u{25C0}", -60)
-local nextButton = arrowButton("Next", "\u{25B6}", 60)
+local prevButton = arrowButton("Prev", "<", -60)
+local nextButton = arrowButton("Next", ">", 60)
 local freeMouse = new("TextButton", { Name = "FreeMouse", BackgroundTransparency = 1, Text = "", Size = UDim2.fromOffset(0, 0), Modal = true, Visible = false }, gui)
 
--- game over
-local over = new("Frame", { Name = "GameOver", BackgroundColor3 = BLACK, BackgroundTransparency = 0.4, Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 40 }, gui)
-local panel = new("Frame", { Name = "Panel", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(520, 400), ZIndex = 41 }, over)
-new("UICorner", { CornerRadius = UDim.new(0, 22) }, panel)
-new("UIStroke", { Thickness = 5, Color = BLACK }, panel)
-gradient(panel, { hex("2A1036"), hex("12061A") })
-new("ImageLabel", { BackgroundTransparency = 1, Image = STUD, ScaleType = Enum.ScaleType.Tile, TileSize = UDim2.fromOffset(28, 28), ImageTransparency = 0.9, Size = UDim2.fromScale(1, 1), ZIndex = 41 }, panel)
-local overScale = new("UIScale", { Scale = 1 }, panel)
-label(panel, "Title", "GAME OVER", 58, hex("FF3040"), { Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 70), ZIndex = 42 })
-local statRows: { TextLabel } = {}
-for i = 1, 5 do
-	local row = label(panel, "Stat" .. i, "", 24, WHITE, { Position = UDim2.fromOffset(0, 96 + (i - 1) * 40), Size = UDim2.new(1, 0, 0, 32), ZIndex = 42 })
-	table.insert(statRows, row)
-end
-local againButton = new("TextButton", { Name = "PlayAgain", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -22), Size = UDim2.fromOffset(280, 62), Text = "", AutoButtonColor = true, Modal = true, ZIndex = 42 }, panel)
-new("UICorner", { CornerRadius = UDim.new(0, 16) }, againButton)
-new("UIStroke", { Thickness = 4, Color = BLACK }, againButton)
-gradient(againButton, PAL.gold)
-local againText = label(againButton, "T", "PLAY AGAIN", 30, WHITE, { Size = UDim2.fromScale(1, 1), ZIndex = 43 })
+-- game over: the shared results screen (Shared/ResultsPanel, the VICTORY screen's builder too)
+local ResultsPanel = require(ReplicatedStorage.Shared:WaitForChild("ResultsPanel"))
+local results = ResultsPanel.build(gui, { Name = "GameOver", Title = "GAME OVER", TitleColor = ResultsPanel.Colors.Red, Rows = 5, ZIndex = 40 })
+local over = results.Root
+local statRows: { TextLabel } = results.Rows
+local againButton = results.Again
+local againText = results.AgainText
+local lobbyButton = results.Lobby
+local lobbyText = results.LobbyText
 
 ----------------------------------------------------------------------------------------------------
 -- camera shake (added after the camera scripts, removed before the next frame's)
@@ -425,6 +517,35 @@ local gemTemplate = assetsFolder and assetsFolder:FindFirstChild("Diamond")
 local TOKEN_SIZE = 2 -- studs across (the asset is 3)
 local GEM_SIZE = 1.9
 
+-- (A, 2026-12-03, record A-2026-12-03-eight-item-list; user: "add highlight to diamonds and tokens dropped by events etc...";
+-- answer: every event drop, not through walls) one Highlight per kind over a Model that holds that kind's drops (Roblox
+-- draws only a few Highlights at once: LihFolk "Highlights and Selection Effects", one container per class). It comes
+-- with the first drop and goes once none is left (the loop after placeDrop). Tokens gold, gems cyan: an outline and a
+-- light fill, Occluded (not through walls).
+local GLOW: { [string]: { Fill: Color3, Outline: Color3 } } = {
+	Token = { Fill = hex("FFC830"), Outline = hex("FFF0A0") },
+	Gem = { Fill = hex("38C8FF"), Outline = hex("D2F6FF") },
+}
+local glowModels: { [string]: Model } = {}
+local function glowParent(kind: string): Instance
+	local c = GLOW[kind]
+	if not c then
+		return fxFolder
+	end
+	local m = glowModels[kind]
+	if not m or not m.Parent then
+		m = Instance.new("Model")
+		m.Name = "WH_Glow_" .. kind
+		m.Parent = fxFolder
+		glowModels[kind] = m
+	end
+	local gm = m :: Model
+	if not gm:FindFirstChildOfClass("Highlight") then
+		new("Highlight", { Name = "WH_DropGlow", Adornee = gm, DepthMode = Enum.HighlightDepthMode.Occluded, FillColor = c.Fill, FillTransparency = 0.72, OutlineColor = c.Outline, OutlineTransparency = 0 }, gm)
+	end
+	return gm
+end
+
 local function buildDrop(kind: string, big: boolean): (Model, BasePart)
 	local m = Instance.new("Model")
 	local k = if big then 1.45 else 1
@@ -468,13 +589,63 @@ local function buildDrop(kind: string, big: boolean): (Model, BasePart)
 	if not m.PrimaryPart then
 		m.PrimaryPart = main
 	end
-	m.Parent = fxFolder
+	m.Parent = glowParent(kind) -- (A, 2026-12-03) inside its kind's glow
 	return m, main
 end
 
 local function placeDrop(d: Drop, cf: CFrame)
 	d.Model:PivotTo(cf)
 end
+
+-- (A, 2026-12-03, record A-2026-12-03-eight-item-list) the loot on the floor (a KO'd guard's sack, an out player's bag:
+-- the server's Workspace.WH_LootPiles) glows green too, the nearest PILE_GLOW_MAX within PILE_GLOW_RANGE studs (a raid's
+-- guards have Highlights of their own); and a drop kind's glow goes once it has no drop left
+local PILE_GLOW_MAX, PILE_GLOW_RANGE = 4, 140
+local PILE_FILL, PILE_OUTLINE = hex("8CFF5A"), hex("E2FFD0")
+local pileGlows: { [Instance]: Highlight } = {}
+task.spawn(function()
+	while true do
+		task.wait(0.5)
+		for _, m in glowModels do
+			local hl = m:FindFirstChildOfClass("Highlight")
+			if hl and #m:GetChildren() <= 1 then
+				hl:Destroy()
+			end
+		end
+		local want: { [Instance]: boolean } = {}
+		local folder = workspace:FindFirstChild("WH_LootPiles")
+		local root = myRoot()
+		if folder and root then
+			local near: { { any } } = {}
+			for _, pile in folder:GetChildren() do
+				local pos: Vector3? = if pile:IsA("Model") then pile:GetPivot().Position elseif pile:IsA("BasePart") then pile.Position else nil
+				if pos then
+					local d = (pos - root.Position).Magnitude
+					if d <= PILE_GLOW_RANGE then
+						table.insert(near, { pile, d })
+					end
+				end
+			end
+			table.sort(near, function(a, b)
+				return a[2] < b[2]
+			end)
+			for i = 1, math.min(PILE_GLOW_MAX, #near) do
+				want[near[i][1]] = true
+			end
+		end
+		for pile, hl in pileGlows do
+			if not want[pile] or not pile.Parent then
+				hl:Destroy()
+				pileGlows[pile] = nil
+			end
+		end
+		for pile in want do
+			if not pileGlows[pile] then
+				pileGlows[pile] = new("Highlight", { Name = "WH_LootGlow", Adornee = pile, DepthMode = Enum.HighlightDepthMode.Occluded, FillColor = PILE_FILL, FillTransparency = 0.72, OutlineColor = PILE_OUTLINE, OutlineTransparency = 0 }, pile)
+			end
+		end
+	end
+end)
 
 local function addDrops(list: { any })
 	local now = os.clock()
@@ -506,13 +677,37 @@ local function flushPending()
 	end
 end
 
+-- (A, 2026-11-29 sound pass) token pickups: pitch ladder 1.0 -> 1.4 within 0.6 s windows, max 8 plays per second
+local tokLast, tokStep, tokStamps = 0, 0, {}
 local function collect(d: Drop)
 	d.State = "Gone"
 	table.insert(pending, d.Id)
 	collectedValue[d.Kind] = (collectedValue[d.Kind] or 0) + d.Value
-	play(if d.Kind == "Token" then "TokenPickup" else "GemPickup", nil, if d.Big then 1.2 else 0.85)
+	-- (A, 2026-11-29 sound pass) ladder + cap for tokens
+	if d.Kind == "Token" then
+		local now = os.clock()
+		while #tokStamps > 0 and now - tokStamps[1] > 1 do
+			table.remove(tokStamps, 1)
+		end
+		if #tokStamps < 8 then
+			table.insert(tokStamps, now)
+			if now - tokLast > 0.6 then
+				tokStep = 0
+			else
+				tokStep += 1
+			end
+			tokLast = now
+			play("TokenPickup", nil, if d.Big then 1.2 else 0.85, math.min(1.4, 1 + tokStep * 0.05))
+		end
+	else
+		play("GemPickup", nil, if d.Big then 1.2 else 0.85)
+	end
 	burst(d.Main.Position, if d.Big then 8 else 4, if d.Kind == "Token" then { GOLD, hex("FFF3A0") } else { hex("38C8FF"), WHITE, hex("FF4FD8") }, 9, 0.18, 0.4)
-	popup(string.format("+%s %s", fmt(d.Value), if d.Kind == "Token" then "TOKENS" else (if d.Value == 1 then "GEM" else "GEMS")), if d.Kind == "Token" then GOLD else hex("7FE6FF"), if d.Big then 30 else 22)
+	if Device.compact() then -- (B, 2026-12-19, phone UI) one updating "+N TOKENS" line (mergedPopup)
+		mergedPopup(d.Kind, d.Value, if d.Kind == "Token" then GOLD else hex("7FE6FF"), d.Big)
+	else
+		popup(string.format("+%s %s", fmt(d.Value), if d.Kind == "Token" then "TOKENS" else (if d.Value == 1 then "GEM" else "GEMS")), if d.Kind == "Token" then GOLD else hex("7FE6FF"), if d.Big then 30 else 22)
+	end
 	d.Model:Destroy()
 	if d.Shadow then
 		d.Shadow:Destroy()
@@ -601,13 +796,138 @@ end
 -- enemies: bars, hit flash, wind-up "!", steals, KO
 ----------------------------------------------------------------------------------------------------
 
-type EnemyView = { Model: Model, Bar: Frame?, Fill: Frame?, Billboard: BillboardGui?, Highlight: Highlight?, Kind: string, Bang: BillboardGui?, Rig: any?, Laser: BasePart?, JRig: any? }
+type EnemyView = { Model: Model, Bar: Frame?, Fill: Frame?, Billboard: BillboardGui?, Highlight: Highlight?, Kind: string, Bang: BillboardGui?, Rig: any?, Laser: BasePart?, JRig: any?, Boss: { Name: TextLabel, Ghost: Frame, Hp: TextLabel }? }
 local enemyViews: { [Model]: EnemyView } = {}
 local enemiesFolder = workspace:WaitForChild("WH_Enemies", 30)
 
 local function headOf(model: Model): BasePart?
 	local h = model:FindFirstChild("Head")
 	return if h and h:IsA("BasePart") then h else nil
+end
+
+-- (A, 2026-12-07, record A-2026-12-07-fix-list; user: "animazione o ragdoll quando ogni poliziotto muore"; chose "Ragdoll":
+-- pushed the way the hit went, gone after about 3 s, on the client) a knocked-out police officer falls as a ragdoll: a
+-- local copy of the rig in its pose at the KO, its body joints (Motor6D) turned into BallSocketConstraints with limited
+-- swing and twist (other joints, e.g. the pistol's, into welds), pushed along the hit's direction (EnemySystem's KO event;
+-- none: backwards from the officer's facing) and up, tumbling, then fading out from RAGDOLL_FADE s. The server's officer
+-- is hidden on this client (LocalTransparencyModifier) and still removed by the server about 3.9 s after the KO. At most
+-- RAGDOLL_MAX at once and only within RAGDOLL_RANGE studs of the camera (otherwise the Death clip plays as before). The
+-- juggernaut keeps its own Death clip.
+local RAGDOLL_MAX, RAGDOLL_RANGE, RAGDOLL_FADE = 8, 220, 2.4
+local RAGDOLL_PUSH, RAGDOLL_UP, RAGDOLL_SPIN = 24, 15, 5
+local LIMB_LIMITS: { [string]: { number } } = { -- part1 name -> { swing degrees, twist degrees }
+	Head = { 40, 30 }, UpperTorso = { 25, 15 },
+	LeftUpperArm = { 85, 45 }, RightUpperArm = { 85, 45 }, LeftLowerArm = { 70, 10 }, RightLowerArm = { 70, 10 },
+	LeftHand = { 30, 10 }, RightHand = { 30, 10 },
+	LeftUpperLeg = { 60, 25 }, RightUpperLeg = { 60, 25 }, LeftLowerLeg = { 65, 8 }, RightLowerLeg = { 65, 8 },
+	LeftFoot = { 25, 8 }, RightFoot = { 25, 8 },
+}
+local ragdollCount = 0
+local function policeRagdoll(model: Model, hitDir: any)
+	local root = model:FindFirstChild("HumanoidRootPart")
+	local cam = workspace.CurrentCamera
+	if ragdollCount >= RAGDOLL_MAX or not (root and root:IsA("BasePart")) or not cam
+		or (root.Position - cam.CFrame.Position).Magnitude > RAGDOLL_RANGE then
+		return
+	end
+	local okClone, copy = pcall(function()
+		return model:Clone()
+	end)
+	if not okClone or not copy then
+		return
+	end
+	ragdollCount += 1
+	local dir = if typeof(hitDir) == "Vector3" and hitDir.Magnitude > 0.01 then Vector3.new(hitDir.X, 0, hitDir.Z).Unit else -root.CFrame.LookVector
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.LocalTransparencyModifier = 1
+			d.CanCollide = false -- (this client only: the ragdoll must not land on the hidden body, nor the player bump it)
+		end
+	end
+	local view = enemyViews[model]
+	if view and view.Billboard then
+		view.Billboard.Enabled = false
+	end
+	copy.Name = "PoliceRagdoll"
+	for _, d in copy:GetDescendants() do
+		if d:IsA("Humanoid") or d:IsA("BaseScript") or d:IsA("BillboardGui") or d:IsA("ProximityPrompt") or d:IsA("Highlight") or d:IsA("Sound") then
+			d:Destroy()
+		end
+	end
+	local joints = {}
+	for _, d in copy:GetDescendants() do
+		if d:IsA("Motor6D") then
+			table.insert(joints, d)
+		end
+	end
+	for _, m in joints do
+		local p0, p1 = m.Part0, m.Part1
+		if p0 and p1 and p0.Name ~= "HumanoidRootPart" and p1.Name ~= "HumanoidRootPart" then
+			local lim = LIMB_LIMITS[p1.Name]
+			if lim then
+				local a0 = Instance.new("Attachment")
+				a0.Name = "RagA0"
+				a0.CFrame = m.C0 * CFrame.Angles(0, 0, -math.pi / 2) -- primary axis (X) down the limb
+				a0.Parent = p0
+				local a1 = Instance.new("Attachment")
+				a1.Name = "RagA1"
+				a1.CFrame = p1.CFrame:ToObjectSpace(p0.CFrame * a0.CFrame) -- the same point and turn as a0 in this pose
+				a1.Parent = p1
+				local bs = Instance.new("BallSocketConstraint")
+				bs.Attachment0, bs.Attachment1 = a0, a1
+				bs.LimitsEnabled = true
+				bs.UpperAngle = lim[1]
+				bs.TwistLimitsEnabled = true
+				bs.TwistLowerAngle, bs.TwistUpperAngle = -lim[2], lim[2]
+				bs.Restitution = 0
+				bs.Parent = p1
+				local nc = Instance.new("NoCollisionConstraint")
+				nc.Part0, nc.Part1 = p0, p1
+				nc.Parent = p1
+			else
+				local w = Instance.new("WeldConstraint")
+				w.Part0, w.Part1 = p0, p1
+				w.Parent = p1
+			end
+		end
+		m:Destroy()
+	end
+	local hrp = copy:FindFirstChild("HumanoidRootPart")
+	if hrp then
+		hrp:Destroy()
+	end
+	local parts: { BasePart } = {}
+	for _, d in copy:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Anchored = false
+			d.CanQuery, d.CanTouch = false, false
+			d.CanCollide = LIMB_LIMITS[d.Name] ~= nil or d.Name == "LowerTorso"
+			d.CustomPhysicalProperties = PhysicalProperties.new(0.7, 0.6, 0, 1, 1)
+			d.LocalTransparencyModifier = 0
+			table.insert(parts, d)
+		end
+	end
+	copy.Parent = workspace
+	local v = dir * RAGDOLL_PUSH + Vector3.new(0, RAGDOLL_UP, 0)
+	local spin = Vector3.yAxis:Cross(dir) * RAGDOLL_SPIN
+	for _, p in parts do
+		p.AssemblyLinearVelocity = v
+		if p.Name == "UpperTorso" or p.Name == "LowerTorso" then
+			p.AssemblyAngularVelocity = spin
+		end
+	end
+	task.delay(RAGDOLL_FADE, function()
+		for _, d in copy:GetDescendants() do
+			if d:IsA("BasePart") then
+				TweenService:Create(d, TweenInfo.new(0.8), { Transparency = 1 }):Play()
+			elseif d:IsA("Decal") then
+				TweenService:Create(d, TweenInfo.new(0.8), { Transparency = 1 }):Play()
+			end
+		end
+		task.wait(0.9)
+		copy:Destroy()
+		ragdollCount -= 1
+	end)
 end
 
 local function viewFor(model: Model): EnemyView?
@@ -638,15 +958,66 @@ local function viewFor(model: Model): EnemyView?
 		new("UICorner", { CornerRadius = UDim.new(0, 5) }, fill)
 		gradient(fill, PAL.red)
 		v.Billboard, v.Bar, v.Fill = bb, bar, fill
+	elseif head and kind == "Juggernaut" then
+		-- the boss's health over its head (user 2026-11-16: "Sì, sopra la testa", once the event pill was gone): name and
+		-- level, a bar with a light trail of the damage and the HP inside; red when enraged, "STUNNED x2" while dazed
+		local bb = new("BillboardGui", { Name = "WH_BossBar", Adornee = head, Size = UDim2.fromOffset(250, 50), StudsOffsetWorldSpace = Vector3.new(0, 4.5, 0), AlwaysOnTop = true, MaxDistance = 300, LightInfluence = 0, ResetOnSpawn = false }, playerGui)
+		local name = label(bb, "Name", "JUGGERNAUT", 17, hex("E2C4FF"), { Size = UDim2.new(1, 0, 0, 20) })
+		local bar = new("Frame", { Position = UDim2.fromOffset(0, 24), Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = hex("1A0A14") }, bb)
+		new("UICorner", { CornerRadius = UDim.new(0, 8) }, bar)
+		new("UIStroke", { Thickness = 2.5, Color = BLACK }, bar)
+		local ghost = new("Frame", { Name = "Ghost", Size = UDim2.fromScale(1, 1), BackgroundColor3 = hex("FFF2B0") }, bar)
+		new("UICorner", { CornerRadius = UDim.new(0, 8) }, ghost)
+		local fill = new("Frame", { Name = "Fill", Size = UDim2.fromScale(1, 1) }, bar)
+		new("UICorner", { CornerRadius = UDim.new(0, 8) }, fill)
+		gradient(fill, PAL.purple)
+		local hp = label(bar, "HP", "", 14, WHITE, { Size = UDim2.fromScale(1, 1) })
+		v.Billboard, v.Bar, v.Fill = bb, bar, fill
+		v.Boss = { Name = name, Ghost = ghost, Hp = hp }
 	end
+	local ghostToken = 0
 	local function refresh()
 		local h, m = model:GetAttribute("Health"), model:GetAttribute("MaxHealth")
 		if v and v.Fill and typeof(h) == "number" and typeof(m) == "number" and m > 0 then
-			TweenService:Create(v.Fill, TweenInfo.new(0.15), { Size = UDim2.fromScale(math.clamp(h / m, 0, 1), 1) }):Play()
+			local frac = math.clamp(h / m, 0, 1)
+			TweenService:Create(v.Fill, TweenInfo.new(0.15), { Size = UDim2.fromScale(frac, 1) }):Play()
+			local boss = v.Boss
+			if boss then
+				-- the light trail catches up a moment after the hit
+				ghostToken += 1
+				local my = ghostToken
+				task.delay(0.45, function()
+					if my == ghostToken and boss.Ghost.Parent then
+						TweenService:Create(boss.Ghost, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = UDim2.fromScale(frac, 1) }):Play()
+					end
+				end)
+				boss.Hp.Text = fmt(math.ceil(h)) .. " / " .. fmt(m)
+			end
+		end
+	end
+	-- the boss's name line and colours follow its level, rage and stun
+	local function refreshBoss()
+		local boss = v and v.Boss
+		if not boss or not v.Fill then
+			return
+		end
+		local lv = model:GetAttribute("Level")
+		local enraged = model:GetAttribute("Enraged") == true
+		local stunned = model:GetAttribute("Act") == "Stun"
+		boss.Name.Text = "JUGGERNAUT  LV " .. tostring(lv or 1) .. (if stunned then "  -  STUNNED x2" elseif enraged then "  -  ENRAGED" else "")
+		boss.Name.TextColor3 = if stunned then hex("FFD24A") elseif enraged then hex("FF6A6A") else hex("E2C4FF")
+		gradient(v.Fill, if enraged then PAL.red else PAL.purple)
+		if v.Billboard then
+			v.Billboard.Enabled = model:GetAttribute("Dead") ~= true
 		end
 	end
 	model:GetAttributeChangedSignal("Health"):Connect(refresh)
+	model:GetAttributeChangedSignal("MaxHealth"):Connect(refresh)
+	for _, a in { "Level", "Enraged", "Act", "Dead" } do
+		model:GetAttributeChangedSignal(a):Connect(refreshBoss)
+	end
 	refresh()
+	refreshBoss()
 	model.AncestryChanged:Connect(function()
 		if not model:IsDescendantOf(workspace) then
 			if v and v.Billboard then
@@ -748,6 +1119,8 @@ local function muzzleOf(model: Model): Attachment?
 	return if m and m:IsA("Attachment") then m else nil
 end
 
+-- (Agent A, 2026-11-22) declared here, defined further down with the hit-direction marks: stepEnemies uses it
+local hitDirection: (Vector3?, Color3?) -> ()
 local function stepEnemies(dt: number)
 	local camPos = camera.CFrame.Position
 	local serverNow = workspace:GetServerTimeNow()
@@ -780,6 +1153,13 @@ local function stepEnemies(dt: number)
 			l.Size = Vector3.new(0.06, 0.06, math.max(0.1, len))
 			l.CFrame = CFrame.lookAt(from, to) * CFrame.new(0, 0, -len / 2)
 			local since = serverNow - ((model:GetAttribute("ActAt") or serverNow) :: number)
+			-- (Agent A, 2026-11-22) a guard taking aim at me: an orange mark at the edge toward it and a dry click, once per aim
+			local actAt = (model:GetAttribute("ActAt") or 0) :: number
+			if target == player and since < EventConfig.Guard.FirstShot and ((v :: any).AimWarnAt or -1) ~= actAt then
+				(v :: any).AimWarnAt = actAt
+				hitDirection(from, Color3.fromRGB(255, 150, 40))
+				Feedback.playId("rbxassetid://9116320625", 0.25, 1.4)
+			end
 			l.Transparency = if since < EventConfig.Guard.FirstShot then 0.15 + 0.35 * (0.5 + 0.5 * math.sin(os.clock() * 30)) else 0.55
 		elseif v.Laser then
 			v.Laser:Destroy()
@@ -900,7 +1280,159 @@ local function myHumanoid(): Humanoid?
 	return if c then c:FindFirstChildOfClass("Humanoid") else nil
 end
 
+-- Where a hit came from (Agent A, 2026-11-22: LifeSystem sends `from`, nothing used it): a red bar on a circle around
+-- the crosshair, turned toward the attacker (behind = at the bottom), fading in about a second. Pool of 4. The same
+-- layer flashes the screen's edge in an event's colour when the event goes live (edgeFlash).
+local dirGui: ScreenGui? = nil
+local dirBars: { Frame } = {}
+local dirNext = 0
+local function dirLayer(): ScreenGui
+	local g = dirGui
+	if g and g.Parent then
+		return g
+	end
+	local ng = Instance.new("ScreenGui")
+	ng.Name = "WH_HitDirection"
+	ng.IgnoreGuiInset = true
+	ng.ResetOnSpawn = false
+	ng.DisplayOrder = 7
+	ng.Parent = player:WaitForChild("PlayerGui")
+	dirGui = ng
+	dirBars = {}
+	return ng
+end
+hitDirection = function(from: Vector3?, colour: Color3?)
+	local cam = workspace.CurrentCamera
+	if typeof(from) ~= "Vector3" or not cam then
+		return
+	end
+	local rel = cam.CFrame:PointToObjectSpace(from)
+	local flat = Vector2.new(rel.X, -rel.Z)
+	if flat.Magnitude < 0.5 then
+		return
+	end
+	local angle = math.atan2(flat.X, flat.Y) -- 0 = ahead, positive = to the right
+	local g = dirLayer()
+	dirNext = dirNext % 4 + 1
+	local bar = dirBars[dirNext]
+	if not bar then
+		local b = Instance.new("Frame")
+		b.AnchorPoint = Vector2.new(0.5, 0.5)
+		b.BorderSizePixel = 0
+		b.BackgroundColor3 = Color3.fromRGB(255, 50, 50)
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0.5, 0)
+		c.Parent = b
+		local st = Instance.new("UIStroke")
+		st.Thickness = 2.5
+		st.Parent = b
+		b.Parent = g
+		dirBars[dirNext] = b
+		bar = b
+	end
+	bar.BackgroundColor3 = colour or Color3.fromRGB(255, 50, 50) -- (red for a hit, orange for a guard taking aim)
+	local vp = cam.ViewportSize
+	local k = math.clamp(vp.Y / 900, 0.55, 1.15)
+	local radius = vp.Y * 0.3
+	bar.Position = UDim2.fromOffset(vp.X / 2 + math.sin(angle) * radius, vp.Y / 2 - math.cos(angle) * radius)
+	bar.Rotation = math.deg(angle)
+	bar.Size = UDim2.fromOffset(170 * k, 20 * k)
+	bar.BackgroundTransparency = 0.05
+	local stroke = bar:FindFirstChildOfClass("UIStroke")
+	if stroke then
+		stroke.Transparency = 0
+	end
+	bar.Visible = true
+	if not Feedback.reduced() then
+		TweenService:Create(bar, TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = UDim2.fromOffset(130 * k, 18 * k) }):Play()
+	end
+	local fade = TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.In, 0, false, 0.25)
+	TweenService:Create(bar, fade, { BackgroundTransparency = 1 }):Play()
+	if stroke then
+		TweenService:Create(stroke, fade, { Transparency = 1 }):Play()
+	end
+end
+local edgeFrame: Frame? = nil
+local function edgeFlash(colour: Color3)
+	local g = dirLayer()
+	local f = edgeFrame
+	if not f or not f.Parent then
+		local nf = Instance.new("Frame")
+		nf.Name = "EventEdge"
+		nf.BackgroundTransparency = 1
+		nf.Size = UDim2.fromScale(1, 1)
+		local st = Instance.new("UIStroke")
+		st.Thickness = 28
+		st.Transparency = 1
+		st.Parent = nf
+		nf.Parent = g
+		edgeFrame = nf
+		f = nf
+	end
+	local st = (f :: Frame):FindFirstChildOfClass("UIStroke")
+	if not st then
+		return
+	end
+	local cam = workspace.CurrentCamera
+	st.Thickness = 28 * math.clamp((if cam then cam.ViewportSize.Y else 800) / 900, 0.55, 1.15)
+	-- (a stroke draws outside its frame: inset the frame by the stroke so the band lands on screen)
+	local fr = f :: Frame
+	fr.AnchorPoint = Vector2.new(0.5, 0.5)
+	fr.Position = UDim2.fromScale(0.5, 0.5)
+	fr.Size = UDim2.new(1, -2 * st.Thickness, 1, -2 * st.Thickness)
+	st.Color = colour
+	st.Transparency = if Feedback.reduced() then 0.55 else 0.15
+	TweenService:Create(st, TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.In, 0, false, 0.15), { Transparency = 1 }):Play()
+end
+-- a loot pile blinks its label for its last 8 seconds (Agent A, 2026-11-22: it vanished with no warning)
+local function blinkLootLater(at: Vector3)
+	task.delay(0.3, function()
+		local folder = workspace:FindFirstChild("WH_LootPiles")
+		if not folder then
+			return
+		end
+		local best: Model? = nil
+		local bestDistance = 6
+		for _, m in folder:GetChildren() do
+			if m:IsA("Model") and m:GetAttribute("FbBlink") ~= true then
+				local d = (m:GetPivot().Position - at).Magnitude
+				if d < bestDistance then
+					best, bestDistance = m, d
+				end
+			end
+		end
+		local pile = best
+		if not pile then
+			return
+		end
+		pile:SetAttribute("FbBlink", true)
+		local linger = if typeof(EventConfig.Loot) == "table" and typeof(EventConfig.Loot.Linger) == "number" then EventConfig.Loot.Linger else 45
+		task.delay(math.max(0, linger - 8.3), function()
+			local bb = pile.Parent and pile:FindFirstChild("Label", true)
+			local text = bb and bb:FindFirstChildWhichIsA("TextLabel")
+			if not text then
+				return
+			end
+			local stroke = text:FindFirstChildOfClass("UIStroke")
+			local baseText = text.TextTransparency
+			local baseStroke = if stroke then stroke.Transparency else 0
+			for i = 1, 16 do
+				if not pile.Parent then
+					return
+				end
+				local dim = i % 2 == 1
+				text.TextTransparency = if dim then 0.7 else baseText
+				if stroke then
+					stroke.Transparency = if dim then 0.7 else baseStroke
+				end
+				task.wait(if i > 10 then 0.25 else 0.5)
+			end
+		end)
+	end)
+end
+
 local function onHurt(amount: number, from: Vector3?)
+	hitDirection(from)
 	vignetteLevel = math.min(1, vignetteLevel + 0.45 + amount / 60)
 	shake(1.2 + amount / 15, 0.22)
 	play("PlayerHit", nil, 0.9)
@@ -920,6 +1452,7 @@ local function onKnock(v: Vector3)
 	root.AssemblyLinearVelocity = v
 end
 
+local lastBeat = 0
 local function stepHealth(now: number, dt: number)
 	local h = myHumanoid()
 	local health = if h then h.Health else 0
@@ -939,6 +1472,11 @@ local function stepHealth(now: number, dt: number)
 	vignetteLevel = math.max(0, vignetteLevel - 1.6 * dt)
 	local low = if frac < 0.35 and health > 0 then (0.35 - frac) / 0.35 * (0.35 + 0.25 * math.sin(now * 6)) else 0
 	setVignette(math.max(vignetteLevel, low))
+	-- a heartbeat under 25 % health (Agent A, 2026-11-22: the low-health pulse was visual only)
+	if frac < 0.25 and health > 0 and show and now - lastBeat > 0.85 then
+		lastBeat = now
+		Feedback.playId("rbxassetid://9113480917", 0.22, 1.5, 0.12)
+	end
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -995,8 +1533,8 @@ local function stepSpectate(dt: number)
 	else
 		-- nobody to watch: a slow turn over the casino hall, under the ceiling
 		local a = os.clock() * 0.08
-		focus = Vector3.new(0, 3, 22)
-		wantPos = Vector3.new(math.sin(a) * 60, 21, 22 + math.cos(a) * 26)
+		focus = Vector3.new(0, 3, 30) -- (A, 2026-12-20, record A-2026-12-20-map-light-layout) the burn dais is 8 south
+		wantPos = Vector3.new(math.sin(a) * 42, 17, 30 + math.cos(a) * 26) -- (same record) 42 and 17, were 60 and 21: inside the side walls (x +-48; a wall hid the hall for a third of the turn) and under the chandeliers (y 20.5)
 		outSub.Text = if state:GetAttribute("GameOver") == true then "" else "NOBODY LEFT TO WATCH"
 		prevButton.Visible = false
 		nextButton.Visible = false
@@ -1007,6 +1545,7 @@ local function stepSpectate(dt: number)
 	camera.CFrame = CFrame.lookAt(cp, focus)
 end
 
+local lastOutSound = -10 -- (A, 2026-11-29 sound pass)
 local function startSpectating()
 	if spectating then
 		return
@@ -1016,7 +1555,11 @@ local function startSpectating()
 	outScreen.Visible = state:GetAttribute("GameOver") ~= true
 	freeMouse.Visible = true
 	UserInputService.MouseIconEnabled = true
-	play("PlayerOut")
+	-- (A, 2026-11-29 sound pass) one PlayerOut only: game over plays Defeat in showGameOver (it used to play PlayerOut twice in a frame)
+	if state:GetAttribute("GameOver") ~= true and os.clock() - lastOutSound > 1 then
+		lastOutSound = os.clock()
+		play("PlayerOut")
+	end
 end
 
 prevButton.MouseButton1Click:Connect(function()
@@ -1049,8 +1592,9 @@ local function showGameOver()
 	local played = (state:GetAttribute("Played") or 0) :: number
 	local burnedPct = 0
 	if loop then
-		local total = (loop:GetAttribute("TotalItems") or 0) :: number
-		local burned = (loop:GetAttribute("BurnedItems") or 0) :: number
+		-- (A, 2026-11-28, record A-2026-11-28-live-fixes-burn-global-lag; user: count it like LOOTED) in bag spots, like LOOTED (was items)
+		local total = (loop:GetAttribute("TotalSpots") or 0) :: number
+		local burned = (loop:GetAttribute("BurnedSpots") or 0) :: number
 		burnedPct = if total > 0 then math.floor(burned / total * 100 + 0.5) else 0
 	end
 	statRows[1].Text = string.format("TIME PLAYED   %d:%02d", math.floor(played / 60), played % 60)
@@ -1058,11 +1602,16 @@ local function showGameOver()
 	statRows[3].Text = string.format("EVENTS   %d", state:GetAttribute("Count") or 0)
 	statRows[4].Text = string.format("TOKENS   %s", fmt((player:GetAttribute("Tokens") or 0) :: number))
 	statRows[5].Text = string.format("GEMS   %s", fmt((player:GetAttribute("Gems") or 0) :: number))
-	statRows[4].TextColor3 = GOLD
-	statRows[5].TextColor3 = hex("7FE6FF")
-	overScale.Scale = 0.5
-	TweenService:Create(overScale, TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
-	play("PlayerOut")
+	statRows[4].TextColor3 = ResultsPanel.Colors.Tokens
+	statRows[5].TextColor3 = ResultsPanel.Colors.Gems
+	-- why it ended (Agent A, 2026-11-22: GAME OVER gave no reason): the only way to lose is the whole crew knocked out
+	if results.Message.Text == "" then
+		results.Message.Text = "THE WHOLE CREW WAS KNOCKED OUT"
+	end
+	results.Show()
+	-- (A, 2026-11-29 sound pass) game over stinger = Defeat (once)
+	lastOutSound = os.clock()
+	Feedback.play("Defeat")
 	startSpectating()
 	outScreen.Visible = false
 end
@@ -1070,6 +1619,10 @@ end
 againButton.MouseButton1Click:Connect(function()
 	againText.Text = "RESTARTING..."
 	action:FireServer("PlayAgain")
+end)
+lobbyButton.MouseButton1Click:Connect(function()
+	lobbyText.Text = "LEAVING..."
+	action:FireServer("Lobby")
 end)
 
 local function checkOut()
@@ -1092,6 +1645,133 @@ end
 -- server messages
 ----------------------------------------------------------------------------------------------------
 
+----------------------------------------------------------------------------------------------------
+-- Event notices (Agent A, 2026-11-25, record A-2026-11-25-events-upgrades-gauntlet; user: "tutti gli avvisi ... come
+-- nella foto vanno tolti, col text grande ... facciamo questi avvisi e senza timer, solo poco prima avvisiamo e quando
+-- parte, e poco prima che finisce e quando finisce" + "sugli avvisi importanti come raid ... un'animazione sul testo con
+-- un suono di allarme in sottofondo ... fatto bene e polished"; approved mockup events-upgrades/1_event_notices.png).
+-- The big HUD notice (Shared/NoticeText through Feedback.notice, kind "<colour>:<event>": HUD adds the event's icon),
+-- with no timer: when the event is announced (EventConfig.Warning s before), when it starts (a bad event: after its
+-- entrance cutscene), shortly before it ends (a rain ENDING_SOON s before its end, a raid at its last guard, the
+-- juggernaut under BOSS_LOW of its health) and when it ends. A raid's and the juggernaut's red notices are alerts: the
+-- words flash and beat (NoticeText), the screen's edge flashes red and a siren plays under them.
+----------------------------------------------------------------------------------------------------
+local ENDING_SOON = 5
+local BOSS_LOW = 0.2
+local EVENT_REASON: { [string]: string } = { TokenRain = "rain", GemRain = "gemrain", GuardRaid = "raid", Juggernaut = "boss" }
+local EVENT_LINES: { [string]: { [string]: string } } = {
+	-- (A, 2026-12-16, record A-2026-12-16-fix-intro-ftue; readiness audit S3) "Run into": a click grabs no drop, walking does
+	TokenRain = { Warn = "TOKEN RAIN INCOMING! Run into the tokens!", Start = "TOKEN RAIN! Run into the falling tokens!", Soon = "TOKEN RAIN ENDING! Run into the last tokens!" },
+	GemRain = { Warn = "GEM RAIN INCOMING! Run into the gems!", Start = "GEM RAIN! Run into the falling gems!", Soon = "GEM RAIN ENDING! Run into the last gems!" },
+	GuardRaid = { Warn = "GUARD RAID INCOMING! Get your weapon out", Start = "GUARD RAID! Knock the guards out", Soon = "LAST GUARD! Finish the raid" },
+	Juggernaut = { Warn = "JUGGERNAUT INCOMING! Get your weapon out", Start = "JUGGERNAUT! Take it down", Soon = "JUGGERNAUT ALMOST DOWN! Finish it" },
+}
+-- the siren under an alert (Creator Store, Roblox-licensed): Pro Sound Effects "Damage Zone Alarm 2 (SFX)", 9114024787,
+-- a fast two-tone police-like alarm; looped, faded in and out, slower and lower for the juggernaut, random pitch
+local SIREN_ID = "rbxassetid://9114024787"
+local SIREN_VOLUME = 0.22 -- (A, 2026-11-29 sound pass) 0.3 -> 0.22
+local siren: Sound? = nil
+local sirenTurn = 0
+local function playSiren(seconds: number, low: boolean?, soft: boolean?) -- soft: (A, 2026-12-03) the raid's, quieter
+	sirenTurn += 1
+	local myTurn = sirenTurn
+	local s = siren
+	if not s or not s.Parent then
+		local ns = Instance.new("Sound")
+		ns.Name = "WH_EventSiren"
+		ns.SoundId = SIREN_ID
+		ns.Looped = true
+		ns.Volume = 0
+		if sfxGroup and sfxGroup:IsA("SoundGroup") then
+			ns.SoundGroup = sfxGroup
+		end
+		ns.Parent = SoundService
+		siren = ns
+		s = ns
+	end
+	local snd = s :: Sound
+	raidSoftEq(snd, soft == true)
+	snd.PlaybackSpeed = (if low then 0.86 else 1) * Feedback.pitch()
+	snd.TimePosition = 0
+	snd.Volume = 0
+	snd:Play()
+	TweenService:Create(snd, TweenInfo.new(0.2, Enum.EasingStyle.Quad), { Volume = SIREN_VOLUME * (if soft and RAID_SOFT then RAID_SOFT.Siren or 1 else 1) }):Play()
+	task.delay(math.max(0.3, seconds - 0.7), function()
+		if sirenTurn ~= myTurn then
+			return
+		end
+		local tw = TweenService:Create(snd, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Volume = 0 })
+		tw:Play()
+		tw.Completed:Once(function()
+			if sirenTurn == myTurn then
+				snd:Stop()
+			end
+		end)
+	end)
+end
+-- moment: "Warn" | "Start" | "Soon" (or any, with text); base: the colour ("good" / "gems" / "bad" / "info"), by default
+-- the event's own; reason: the icon key HUD uses (EVENT_REASON by default, "won" for a tick)
+local function eventNotice(id: string, moment: string, base: string?, text: string?, reason: string?)
+	local ev = EventConfig.Events[id]
+	if not ev or player:GetAttribute("InGame") ~= true or state:GetAttribute("GameOver") == true then
+		return -- (not in the lobby or the menu: another crew's event; not over the results screen)
+	end
+	local lines = EVENT_LINES[id]
+	local msg = text or (if lines then lines[moment] else nil)
+	if not msg then
+		return
+	end
+	local kind = base or (if not ev.Good then "bad" elseif id == "GemRain" then "gems" else "good")
+	Feedback.notice(msg, kind .. ":" .. (reason or EVENT_REASON[id] or "rain"))
+	if kind == "bad" then
+		if moment == "Warn" then -- (A, 2026-11-29 sound pass) siren only at the warning, not again at the start
+			playSiren(3.6, id == "Juggernaut", softEvent(id))
+		end
+		edgeFlash(PAL.red[1])
+	end
+end
+local soonShown = false -- this event's "shortly before the end" notice has shown
+local function eventStarted(id: string)
+	soonShown = false
+	local ev = EventConfig.Events[id]
+	if not ev then
+		return
+	end
+	if ev.Good then
+		eventNotice(id, "Start")
+		local endsAt = state:GetAttribute("EndsAt")
+		if typeof(endsAt) == "number" then
+			local wait = endsAt - workspace:GetServerTimeNow() - ENDING_SOON
+			if wait > 1 then
+				task.delay(wait, function()
+					if not soonShown and state:GetAttribute("Event") == id and state:GetAttribute("Phase") == "Active" then
+						soonShown = true
+						eventNotice(id, "Soon")
+					end
+				end)
+			end
+		end
+	else
+		-- a bad event opens with its entrance cutscene (EventCutscenes; the HUD is hidden): its notice waits for the end
+		task.spawn(function()
+			local t0 = os.clock()
+			local cutAt, cutLen = state:GetAttribute("CutAt"), state:GetAttribute("CutLen")
+			if typeof(cutAt) == "number" and cutAt > 0 and typeof(cutLen) == "number" then
+				local left = cutAt + cutLen - workspace:GetServerTimeNow()
+				if left > 0 then
+					task.wait(left + 0.15)
+				end
+			end
+			while os.clock() - t0 < 14 and player:GetAttribute("InCutscene") == true do
+				task.wait(0.1)
+			end
+			if state:GetAttribute("Event") == id and state:GetAttribute("Phase") == "Active" then
+				eventNotice(id, "Start")
+			end
+		end)
+	end
+end
+
 fx.OnClientEvent:Connect(function(kind: string, a: any, b: any, c: any, d: any, f: any)
 	if kind == "Drops" then
 		addDrops(a)
@@ -1099,13 +1779,21 @@ fx.OnClientEvent:Connect(function(kind: string, a: any, b: any, c: any, d: any, 
 		local ev = EventConfig.Events[a]
 		if ev then
 			play(if ev.Good then "WarnGood" elseif a == "Juggernaut" then "WarnBoss" else "WarnGuards")
+			-- (Agent A, 2026-11-25) the big HUD notice, no timer (see Event notices; it was "Bonus / Danger in N seconds!")
+			eventNotice(a, "Warn")
 		end
 	elseif kind == "Start" then
 		local ev = EventConfig.Events[a]
 		if ev then
 			collectedValue = { Token = 0, Gem = 0 }
 			rainKind = if a == "TokenRain" or a == "GemRain" then a else nil
-			bigText(ev.Name .. "!", ev.Desc, (PAL[ev.Color] or PAL.gold)[1])
+			eventStarted(a) -- (Agent A, 2026-11-25) the start notice, and the rain's "ending" one later
+			-- the event is live now (Agent A, 2026-11-22): the screen's edge flashes in its colour (no second title: the
+			-- user wants one notice per event)
+			if player:GetAttribute("InGame") == true then -- (not in the lobby or the menu: another crew's event)
+				edgeFlash((PAL[ev.Color] or PAL.gold)[1])
+			end
+			-- (no second title at the start: the notice came with the warning)
 			if ev.Good then
 				play("StartGood")
 				if a == "TokenRain" then
@@ -1113,20 +1801,29 @@ fx.OnClientEvent:Connect(function(kind: string, a: any, b: any, c: any, d: any, 
 				end
 			else
 				shake(1.5, 0.4)
-				if a == "Juggernaut" then
-					play("WarnBoss")
-				end
+				-- (A, 2026-11-29 sound pass) no second gong at the boss start (the warning keeps it)
 			end
 		end
 	elseif kind == "End" then
 		if b == "won" then
-			bigText(if a == "Juggernaut" then "JUGGERNAUT DOWN!" else "RAID OVER!", if a == "Juggernaut" then "Grab the gems!" else "Grab what they dropped!", PAL.lime[1], "// CLEARED")
+			eventNotice(a, "End", "good", if a == "Juggernaut" then "JUGGERNAUT DOWN! Grab the gems" else "RAID OVER! Grab what they dropped", "won")
 			play("EventWon")
 		elseif a == "TokenRain" or a == "GemRain" then
 			local got = if a == "TokenRain" then collectedValue.Token else collectedValue.Gem
-			if got > 0 then
-				popup(string.format("RAIN TOTAL  +%s %s", fmt(got), if a == "TokenRain" then "TOKENS" else "GEMS"), if a == "TokenRain" then GOLD else hex("7FE6FF"), 30)
+			if player:GetAttribute("InGame") == true then -- (only for players in this heist)
+				-- (Agent A, 2026-11-25) the big HUD notice with the rain's take (was a "RAIN TOTAL" / "RAIN OVER" popup)
+				local over = if a == "TokenRain" then "TOKEN RAIN OVER!" else "GEM RAIN OVER!"
+				eventNotice(a, "End", nil, if got > 0 then string.format("%s +%s %s", over, fmt(got), if a == "TokenRain" then "tokens" else "gems") else over .. " Back to the money")
+				-- (A, 2026-11-29 sound pass) rain payoff: Cascade + count-up when something was collected
+				if got > 0 then
+					Feedback.play("Cascade")
+					Feedback.countUp(math.clamp(math.floor(3 + math.log10(got + 1) * 1.8), 3, 10))
+				else
+					Feedback.play("Close")
+				end
 			end
+		elseif (a == "GuardRaid" or a == "Juggernaut") and player:GetAttribute("InGame") == true and state:GetAttribute("GameOver") ~= true then
+			Feedback.play("EventLost") -- (A, 2026-11-29 sound pass) raid lost / timed out
 		end
 		rainKind = nil
 	elseif kind == "Hurt" then
@@ -1175,9 +1872,17 @@ fx.OnClientEvent:Connect(function(kind: string, a: any, b: any, c: any, d: any, 
 				burst(pos, if big then 40 else 14, { GOLD, WHITE, hex("FF4040") }, if big then 26 else 14, if big then 0.5 else 0.25, 0.9)
 				ring(pos - Vector3.new(0, if big then 6 else 2.5, 0), 1, if big then 18 else 7, 0.5, GOLD, if big then 1.4 else 0.6)
 				worldPopup(pos + Vector3.new(0, if big then 8 else 3, 0), "KO!", GOLD)
+				-- (Agent A, 2026-11-22) a knock-out sounds: a heavy thud at the enemy (Pro Sound Effects, the intro's)
+				local me = myRoot()
+				if player:GetAttribute("InGame") == true and me and (me.Position - pos).Magnitude < 160 then -- (this heist, in earshot)
+					Feedback.playId("rbxassetid://9113480917", if big then 0.6 else 0.35, if big then 0.75 else 1.0, 0.12)
+				end
 				if big then
 					shake(3, 0.6)
 				end
+			end
+			if a:GetAttribute("Rig") == "Police" then
+				policeRagdoll(a, b) -- (A, 2026-12-07, fix list) b: the hit's direction
 			end
 		end
 	elseif kind == "Telegraph" then
@@ -1252,10 +1957,11 @@ fx.OnClientEvent:Connect(function(kind: string, a: any, b: any, c: any, d: any, 
 		end
 	elseif kind == "Enrage" then
 		if typeof(a) == "Instance" and a:IsA("Model") then
-			bigText("ENRAGED!", "It hits faster now", PAL.red[1], "// ALERT")
+			eventNotice("Juggernaut", "Enraged", "bad", "JUGGERNAUT ENRAGED! It hits faster now") -- (A, 2026-11-25: an alert)
 			local h = new("Highlight", { Adornee = a, FillTransparency = 1, OutlineColor = hex("FF2A2A"), OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.Occluded }, a)
 			h.Name = "WH_Enraged"
 			shake(2, 0.4)
+			play("BossRoar", headOf(a), 0.3) -- (Agent A, 2026-11-22: the enrage had no sound of its own)
 		end
 	elseif kind == "Spawn" then
 		if typeof(a) == "Instance" and a:IsA("Model") then
@@ -1267,18 +1973,28 @@ fx.OnClientEvent:Connect(function(kind: string, a: any, b: any, c: any, d: any, 
 	elseif kind == "LootDrop" then
 		play("LootSpill", a)
 		burst(a + Vector3.new(0, 1, 0), 10, { GOLD, hex("50A040") }, 12, 0.3, 0.7)
+		if typeof(a) == "Vector3" and player:GetAttribute("InGame") == true then
+			blinkLootLater(a)
+		end
 	elseif kind == "LootTaken" then
-		popup("+$" .. fmt(a) .. if b then " (bag full!)" else "", hex("8CFF5A"), 28)
+		popup("+$" .. fmt(a) .. if b then (if (require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("ReleaseFlags")) :: any).RackV2 then " (full!)" else " (bag full!)") else "", hex("8CFF5A"), 28) -- (B, 2026-12-18, RackV2)
 		play("TokenPickup")
 	elseif kind == "Out" then
 		if typeof(a) == "Instance" and a:IsA("Player") and a ~= player then
 			popup(string.upper(a.DisplayName) .. " IS OUT!", hex("FF4040"), 26)
+			-- (Agent A, 2026-11-22) a soft gong: a teammate is out
+			if player:GetAttribute("InGame") == true then
+				Feedback.playId("rbxassetid://9114630843", 0.22, 1.1, 0.28, 1.2)
+			end
 		end
 	elseif kind == "Restarting" then
 		againText.Text = "RESTARTING..."
 	elseif kind == "RestartFailed" then
 		againText.Text = "PLAY AGAIN"
 		popup(tostring(a), WHITE, 22)
+	elseif kind == "LobbyFailed" then
+		lobbyText.Text = "RETURN TO LOBBY"
+		results.Message.Text = tostring(a)
 	end
 end)
 
@@ -1294,6 +2010,7 @@ hud = EventHUD.new(gui, {
 		return collectedValue
 	end,
 	Fmt = fmt,
+	Panel = false, -- the event pill is off (user 2026-11-16): only the notices
 })
 EventMusic.start(state, inMenu)
 
@@ -1305,8 +2022,177 @@ RunService.RenderStepped:Connect(function(dt)
 	stepHealth(now, dt)
 	hud:Step(dt)
 	stepSpectate(dt)
-	local en = not inMenu()
+	-- (A, 2026-11-17) also off during an entrance cutscene (EventCutscenes sets the player attribute EventCutscene)
+	local en = not inMenu() and player:GetAttribute("EventCutscene") ~= true
 	if gui.Enabled ~= en then
 		gui.Enabled = en
 	end
 end)
+
+----------------------------------------------------------------------------------------------------
+-- Alarm edge and the last moments of a raid / the juggernaut (Agent A; the event line pill of 2026-11-22 is gone: user
+-- 2026-11-25, no timer pills, the big notices of "Event notices" say it). While a dangerous event is announced or runs,
+-- the screen's edge breathes a faint red. Only in the heist, never over a cutscene or the menu.
+----------------------------------------------------------------------------------------------------
+-- (the respawn countdown below ticks with it) Pro Sound Effects "Gambling Chips 1" (Creator Store, Roblox-licensed)
+local LINE_TICK = "rbxassetid://9114551884"
+local alarmFrame: Frame? = nil
+local alarmTween: Tween? = nil
+local alarmOn = false
+local function setAlarm(on: boolean)
+	if on == alarmOn then
+		return
+	end
+	alarmOn = on
+	local f = alarmFrame
+	if not f or not f.Parent then
+		local nf = Instance.new("Frame")
+		nf.Name = "AlarmEdge"
+		nf.BackgroundTransparency = 1
+		nf.Size = UDim2.fromScale(1, 1)
+		local st = Instance.new("UIStroke")
+		st.Color = Color3.fromRGB(255, 40, 40)
+		st.Thickness = 18
+		st.Transparency = 1
+		st.Parent = nf
+		nf.Parent = dirLayer()
+		alarmFrame = nf
+		f = nf
+	end
+	local st = (f :: Frame):FindFirstChildOfClass("UIStroke")
+	if not st then
+		return
+	end
+	if alarmTween then
+		alarmTween:Cancel()
+		alarmTween = nil
+	end
+	if on then
+		local cam = workspace.CurrentCamera
+		st.Thickness = 22 * math.clamp((if cam then cam.ViewportSize.Y else 800) / 900, 0.55, 1.15)
+		local fr = f :: Frame -- (inset by the stroke: it draws outside its frame)
+		fr.AnchorPoint = Vector2.new(0.5, 0.5)
+		fr.Position = UDim2.fromScale(0.5, 0.5)
+		fr.Size = UDim2.new(1, -2 * st.Thickness, 1, -2 * st.Thickness)
+		if Feedback.reduced() then
+			st.Transparency = 0.75
+		else
+			st.Transparency = 0.84
+			local tw = TweenService:Create(st, TweenInfo.new(0.9, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Transparency = 0.58 })
+			alarmTween = tw
+			tw:Play()
+		end
+	else
+		TweenService:Create(st, TweenInfo.new(0.5, Enum.EasingStyle.Quad), { Transparency = 1 }):Play()
+	end
+end
+local lineAcc = 0
+RunService.Heartbeat:Connect(function(dt)
+	lineAcc += dt
+	if lineAcc < 0.1 then
+		return
+	end
+	lineAcc = 0
+	local phase = state:GetAttribute("Phase")
+	local id = state:GetAttribute("Event")
+	local ev = if typeof(id) == "string" then EventConfig.Events[id] else nil
+	local hudGui = player:FindFirstChildOfClass("PlayerGui") and (player :: any).PlayerGui:FindFirstChild("HeistHud")
+	local live = ev ~= nil and player:GetAttribute("InGame") == true and player:GetAttribute("InCutscene") ~= true and not inMenu()
+		and hudGui ~= nil and hudGui.Enabled
+	-- shortly before the end of a raid (its last guard) or of the juggernaut (under BOSS_LOW of its health)
+	if live and phase == "Active" and not soonShown and typeof(id) == "string" then
+		if id == "GuardRaid" then
+			local leftN, total = state:GetAttribute("GuardsLeft"), state:GetAttribute("GuardsTotal")
+			if typeof(leftN) == "number" and typeof(total) == "number" and total > 1 and leftN == 1 then
+				soonShown = true
+				eventNotice(id, "Soon", "info")
+			end
+		elseif id == "Juggernaut" then
+			local hp, max = state:GetAttribute("BossHealth"), state:GetAttribute("BossMax")
+			if typeof(hp) == "number" and typeof(max) == "number" and max > 0 and hp > 0 and hp / max <= BOSS_LOW then
+				soonShown = true
+				eventNotice(id, "Soon", "info")
+				Feedback.play("BossLow") -- (A, 2026-11-29 sound pass) boss at ~20% hp
+			end
+		end
+	end
+	setAlarm(live and ev ~= nil and (phase == "Active" or phase == "Warning") and not ev.Good)
+end)
+
+-- Last Stand (Agent A, 2026-11-22: its shield is invisible): the screen's edge flashes gold when the talent fires
+player:GetAttributeChangedSignal("NoticeId"):Connect(function()
+	local n = player:GetAttribute("Notice")
+	if typeof(n) == "string" and string.sub(n, 1, 10) == "LAST STAND" and player:GetAttribute("InGame") == true then
+		edgeFlash(GOLD)
+		Feedback.playId("rbxassetid://9120972444", 0.3, 0.85, 0.02)
+	end
+end)
+
+-- The respawn after an extra life (Agent A, 2026-11-22): a big "RESPAWNING n" counts down at the centre until the new
+-- character arrives (LifeSystem's REVIVE_DELAY, about 4 s), with a tick each second. Not when the player is out.
+local respawnLabel: TextLabel? = nil
+local respawnTurn = 0
+local function respawnCountdown()
+	respawnTurn += 1
+	local turn = respawnTurn
+	local l = respawnLabel
+	if not l or not l.Parent then
+		local nl = Instance.new("TextLabel")
+		nl.Name = "Respawning"
+		nl.AnchorPoint = Vector2.new(0.5, 0.5)
+		nl.Position = UDim2.fromScale(0.5, 0.42)
+		nl.Size = UDim2.fromOffset(0, 60)
+		nl.AutomaticSize = Enum.AutomaticSize.X
+		nl.BackgroundTransparency = 1
+		nl.FontFace = Font.fromEnum(Enum.Font.FredokaOne)
+		nl.TextColor3 = Color3.new(1, 1, 1)
+		nl.TextSize = 46
+		local st = Instance.new("UIStroke")
+		st.Thickness = 4
+		st.LineJoinMode = Enum.LineJoinMode.Round
+		st.Parent = nl
+		local sc = Instance.new("UIScale")
+		sc.Parent = nl
+		nl.Parent = dirLayer()
+		respawnLabel = nl
+		l = nl
+	end
+	local label = l :: TextLabel
+	local sc = label:FindFirstChildOfClass("UIScale")
+	for n = 4, 1, -1 do
+		if turn ~= respawnTurn or player:GetAttribute("Eliminated") == true then
+			break
+		end
+		label.Text = "RESPAWNING  " .. n
+		label.Visible = true
+		Feedback.playId(LINE_TICK, 0.35, 1.05)
+		if sc and not Feedback.reduced() then
+			sc.Scale = 1.2
+			TweenService:Create(sc, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+		end
+		task.wait(1)
+	end
+	if turn == respawnTurn then
+		label.Visible = false
+	end
+end
+local function watchDeath(character: Model)
+	if respawnLabel then
+		respawnTurn += 1
+		respawnLabel.Visible = false -- (the new character arrived)
+	end
+	local hum = character:WaitForChild("Humanoid", 10)
+	if hum and hum:IsA("Humanoid") then
+		hum.Died:Connect(function()
+			task.delay(0.6, function()
+				if player:GetAttribute("InGame") == true and player:GetAttribute("Eliminated") ~= true and player.Character == character then
+					respawnCountdown()
+				end
+			end)
+		end)
+	end
+end
+player.CharacterAdded:Connect(watchDeath)
+if player.Character then
+	task.spawn(watchDeath, player.Character)
+end

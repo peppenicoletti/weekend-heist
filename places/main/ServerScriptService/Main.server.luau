@@ -13,14 +13,33 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local LoopConfig = require(ReplicatedStorage.Shared.LoopConfig)
+local Economy = require(ReplicatedStorage.Shared.Economy)
 local Systems = script.Parent:WaitForChild("Systems")
 local LoopState = require(Systems.LoopState)
 local VaultSystem = require(Systems.VaultSystem)
 local MachineSystem = require(Systems.MachineSystem)
 local UpgradeSystem = require(Systems.UpgradeSystem)
 local PickupFx = require(Systems.PickupFx)
+local TestHeist = require(Systems.TestHeist) -- (A, 2026-11-28, record A-2026-11-28-test-heist) the switchable test heist
+local TalentSystem = require(Systems.TalentSystem) -- the walk speed's talent bonus (Agent B, 2026-11-18)
 
-local casino = workspace:WaitForChild("Casino") :: Folder
+-- (B, 2026-12-17, Christmas update XU-02, record B-2026-12-17-xmas-m1-foundations) the map this server runs: the casino,
+-- or the Workshop that ServerScriptService/MapBoot mounted as Workspace.Casino (Shared/MapRoot). Taken once it is mounted,
+-- so every use below (the mountain, the machines, the prompt check, the feed pads) is on the right one.
+local casino = require(ReplicatedStorage.Shared.MapRoot).Await() :: Folder
+local ModeConfig = require(ReplicatedStorage.Shared.Christmas.ModeConfig) -- (B, 2026-12-17)
+local XmasEconomy = require(ReplicatedStorage.Shared.Christmas.XmasEconomy) -- (B, 2026-12-18, XU-31)
+
+-- (B, 2026-12-18, XU-31, record B-2026-12-18-xu31-blitz-pile-mix) the mountain the game mode wants: its depth bands
+-- (XmasEconomy.Bands: the Blitz folds the packs of 100 into packs of 25; the casino's are Economy.Bands) and its size
+-- factor on the crew's pieces (XmasEconomy.VaultScale; 1 = the casino's). MapBoot publishes the mode before the map is
+-- mounted, so the boot build below already has it; lockCrew and prebuild take the locked mode's.
+local function modeBands(): { any }
+	return XmasEconomy.Bands(ModeConfig.CurrentId())
+end
+local function modeScale(): number
+	return XmasEconomy.VaultScale(ModeConfig.CurrentId())
+end
 
 -- Remotes are created by the server, in one folder, from one list.
 local remotes = Instance.new("Folder")
@@ -41,8 +60,27 @@ local depositFx = Instance.new("RemoteEvent") -- server -> all clients: (player,
 depositFx.Name = "DepositFx"
 depositFx.Parent = remotes
 
-LoopState.Init(VaultSystem.Init(casino))
+-- (A, 2026-12-15, record A-2026-12-14-match-scene-light; user: "quasi istantanea la transizione dalla fine del timer del pad
+-- in lobby fino alla vista della cutscene iniziale") the mountain is built in the background: the Remotes and the loop state
+-- come at once (they waited for the build, about 5 s at a server's start, and every arriving player waited with them).
+-- LoopState starts with a placeholder of 1 (never 0: an empty vault would read as burned) and takes the real totals when
+-- the build ends (ResetVault, as after a crew's rebuild). Meanwhile VaultSystem refuses every take (its `building` flag),
+-- its Rebuild waits for the build, and the story scene's clock waits for it (Systems/IntroCast reads this script's
+-- server-only attribute MountainBuilt), so the scene always shows the whole mountain.
+script:SetAttribute("MountainBuilt", false)
+LoopState.Init(1, 1)
+VaultSystem.SetBands(modeBands()) -- (B, 2026-12-18, XU-31)
+task.spawn(function()
+	local ok, total, count = pcall(VaultSystem.Init, casino)
+	if not ok then
+		warn("[Main] mountain build: " .. tostring(total))
+	elseif not LoopState.ResetVault(total, count) then
+		warn("[Main] mountain build: the vault changed during the build, its totals stay placeholders")
+	end
+	script:SetAttribute("MountainBuilt", true)
+end)
 MachineSystem.Init(casino)
+TestHeist.Init(remotes) -- (A, 2026-11-28) Remotes/TestHeist and the /testmode chat command
 remotes.Parent = ReplicatedStorage
 
 Players.PlayerAdded:Connect(LoopState.AddPlayer)
@@ -55,6 +93,104 @@ Players.PlayerRemoving:Connect(function(player)
 end)
 for _, player in Players:GetPlayers() do
 	LoopState.AddPlayer(player)
+end
+
+-- Economy v5 (Agent A, 2026-11-16; user: "the number of players at the very start decides how big it is"): when the first
+-- player starts (PLAY, or walking away from the spawn: LifeSystem sets InGame), the crew is the number of players in the
+-- server. Every price follows it (Economy.Track); a crew of 2+ gets a bigger mountain, rebuilt now while nothing has
+-- been taken. Fixed for the whole match.
+-- (A, 2026-11-28, record A-2026-11-28-playtest-fixes; user: "delay caricare la montagna") the crew's mountain is built
+-- ahead, when the crew leaves the lobby (prebuild below): lockCrew then only rebuilds when the crew changed since
+local prebuiltFor = 1 -- the crew size the mountain in place was built for (Init builds a crew of 1's)
+local prebuiltScale = 1 -- (B, 2026-12-18, XU-31) its size factor (Init builds at 1)
+local prebuilding = false
+local function lockCrew()
+	while prebuilding do
+		task.wait(0.1)
+	end
+	if LoopState.GetCrew() > 0 then
+		return
+	end
+	-- (B, 2026-11-27, release review #8) the players who departed into this heist (LobbyService's server-only attribute
+	-- DepartCrew), not everybody on the server: after a failed teleport a lobby's crew plays here with the rest of the lobby
+	-- around it. Without a departure (no lobby, a Studio shortcut) it is the server's players, as before.
+	local lobbyScript = script.Parent:FindFirstChild("LobbyService")
+	local departed = if lobbyScript then lobbyScript:GetAttribute("DepartCrew") else nil
+	local players = if typeof(departed) == "number" and departed > 0 then departed else #Players:GetPlayers()
+	local crewSize = math.clamp(players, 1, Economy.MaxCrew)
+	local crew = LoopState.SetCrew(crewSize)
+	-- (B, 2026-12-18, XU-31) the locked mode's bands for this and every later rebuild; a rebuild also when the mountain in
+	-- place has other bands or another size factor than the locked mode wants
+	local wanted, scale = modeBands(), modeScale()
+	VaultSystem.SetBands(wanted)
+	if crew and (crewSize ~= prebuiltFor or scale ~= prebuiltScale or VaultSystem.BuiltBands() ~= wanted) and LoopState.IsVaultUntouched() then
+		local total, count = VaultSystem.Rebuild(Economy.VaultPieces * crew.Vault * scale, crew.Height)
+		LoopState.ResetVault(total, count)
+		prebuiltFor = crewSize
+		prebuiltScale = scale
+	end
+	task.spawn(TestHeist.Start) -- (A, 2026-11-28, record A-2026-11-28-test-heist) a test heist starts once the crew is locked
+end
+local function watchStart(player: Player)
+	if player:GetAttribute("InGame") == true then
+		task.defer(lockCrew)
+		return
+	end
+	player:GetAttributeChangedSignal("InGame"):Connect(function()
+		if player:GetAttribute("InGame") == true then
+			lockCrew()
+		end
+	end)
+end
+Players.PlayerAdded:Connect(watchStart)
+for _, player in Players:GetPlayers() do
+	watchStart(player)
+end
+-- (A, 2026-11-28, record A-2026-11-28-playtest-fixes; user: "delay caricare la montagna") the crew that leaves the lobby
+-- (LobbyService's DepartCrew: a pad's departure here, or a match server's crew arriving) gets its mountain built at once,
+-- under the loading screen and the story intro. The crew is still locked at the first start (lockCrew, B's rule: a
+-- disconnect during the intro counts), which rebuilds only if the crew changed meanwhile. Before, a crew of 2+ found the
+-- mountain missing for seconds right when play started.
+do
+	local lobbyScript = script.Parent:FindFirstChild("LobbyService")
+	local again = false
+	local function prebuild()
+		if prebuilding then
+			again = true
+			return
+		end
+		local n = if lobbyScript then lobbyScript:GetAttribute("DepartCrew") else nil
+		if typeof(n) ~= "number" or n < 1 or LoopState.GetCrew() > 0 or not LoopState.IsVaultUntouched() then
+			return
+		end
+		local size = math.clamp(math.floor(n), 1, Economy.MaxCrew)
+		local wanted, scale = modeBands(), modeScale() -- (B, 2026-12-18, XU-31)
+		if size == prebuiltFor and scale == prebuiltScale and VaultSystem.BuiltBands() == wanted then
+			return
+		end
+		prebuilding = true
+		local crew = Economy.CrewFor(size)
+		local ok, err = pcall(function()
+			VaultSystem.SetBands(wanted)
+			local total, count = VaultSystem.Rebuild(Economy.VaultPieces * crew.Vault * scale, crew.Height)
+			LoopState.ResetVault(total, count)
+			prebuiltFor = size
+			prebuiltScale = scale
+		end)
+		prebuilding = false
+		if not ok then
+			warn("[Main] mountain prebuild: " .. tostring(err))
+		end
+		if again then
+			again = false
+			task.defer(prebuild)
+		end
+	end
+	if lobbyScript then
+		lobbyScript:GetAttributeChangedSignal("DepartCrew"):Connect(function()
+			task.defer(prebuild)
+		end)
+	end
 end
 
 local cooldowns: { [string]: number } = {
@@ -134,13 +270,9 @@ buyUpgrade.OnServerEvent:Connect(function(player: Player, upgradeId: unknown)
 	UpgradeSystem.Buy(player, upgradeId)
 end)
 
--- walk speed comes from the General upgrade, also after a respawn
+-- walk speed comes from the General upgrade, also after a respawn; talents (Agent B, 2026-11-18: Adrenalina) add to it
 local function applyWalkSpeed(player: Player)
-	local character = player.Character
-	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if humanoid then
-		humanoid.WalkSpeed = LoopState.GetStat(player, "WalkSpeed", 16)
-	end
+	TalentSystem.ApplyWalkSpeed(player)
 end
 local function watchCharacter(player: Player)
 	player.CharacterAdded:Connect(function(character)
@@ -173,6 +305,9 @@ grabRemote.OnServerEvent:Connect(function(player: Player, slotId: unknown, extra
 end)
 
 LoopState.OnCompleted(function()
+	if ModeConfig.IsXmas() then
+		return -- (B, 2026-12-17) a Christmas mode's end has its own notices (Systems/XmasMatch)
+	end
 	for _, player in Players:GetPlayers() do
 		LoopState.Notify(player, "All the vault money is burned!")
 	end
@@ -197,21 +332,41 @@ local function padUnder(position: Vector3): BasePart?
 	return nil
 end
 local feedTimer = 0
+-- Stepping onto a feed pad with an empty bag says so once per step on (Agent A, 2026-11-21: nothing happened, with no
+-- reason shown). Not after a deposit: only a player who arrives empty-handed.
+local onFeedPad: { [Player]: boolean } = {}
+Players.PlayerRemoving:Connect(function(p) onFeedPad[p] = nil end)
 local function autoDeposit(dt: number)
 	feedTimer += dt -- checked every frame: the deposit must feel instant (user 2026-11-12)
 	for _, player in Players:GetPlayers() do
+		if player:GetAttribute("InLobby") == true then
+			continue -- (B, 2026-11-27, release review #11) nothing is deposited from the hideout lobby
+		end
 		local data = LoopState.GetPlayer(player)
 		local character = player.Character
 		local root = if character then character:FindFirstChild("HumanoidRootPart") else nil
+		local padHere: BasePart? = nil
+		if data and root and root:IsA("BasePart") then
+			padHere = padUnder(root.Position)
+			local onPad = padHere ~= nil
+			if onPad and not onFeedPad[player] and data.Bag <= 0 then
+				LoopState.Notify(player, "Your bag is empty: grab cash in the vault", "bad:emptypad") -- (A, 2026-11-22, user: text only, no sound)
+			end
+			onFeedPad[player] = onPad or nil
+		end
 		if data and data.Bag > 0 and root and root:IsA("BasePart") then
-			local pad = padUnder(root.Position)
+			local pad = padHere -- (found above, once per frame)
 			local model = if pad then machinesFolder:FindFirstChild(pad:GetAttribute("FeedMachine")) else nil
 			if model and model:IsA("Model") then
 				local moved, items = MachineSystem.DepositInto(player, model, true)
 				if moved > 0 and items then
 					-- the items moved by kind (user 2026-11-13: a full bag can be thousands of items, so counts keep the
 					-- message small); every client builds and shuffles its own list for the conveyor
-					depositFx:FireAllClients(player, model, { Cash = items.Cash or 0, Gold = items.Gold or 0, Diamond = items.Diamond or 0 })
+					local counts = {}
+					for kind in Economy.Kinds do -- every kind, cash packs included (Economy v5)
+						counts[kind] = items[kind] or 0
+					end
+					depositFx:FireAllClients(player, model, counts)
 				end
 			end
 		end

@@ -29,6 +29,7 @@ local function attach(model: Instance)
 	sound.Name = "CoinsLoop"
 	sound.Looped = true
 	sound.Volume = 0
+	sound.SoundGroup = game:GetService("SoundService"):FindFirstChild("SFX") :: SoundGroup? -- (A, 2026-11-29 sound pass) clone had no group
 	sound.RollOffMode = Enum.RollOffMode.InverseTapered
 	sound.RollOffMinDistance = 8
 	sound.RollOffMaxDistance = 70

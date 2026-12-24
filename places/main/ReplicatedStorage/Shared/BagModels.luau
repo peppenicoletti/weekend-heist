@@ -14,7 +14,7 @@ local DARK = Color3.fromRGB(24, 24, 30)
 local BLACK = Color3.fromRGB(28, 28, 34)
 local CASH = Color3.fromRGB(70, 210, 110)
 local BAND = Color3.fromRGB(240, 222, 150)
-local FONT = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.Heavy)
+local FONT = Font.fromEnum(Enum.Font.FredokaOne)
 
 local function part(model: Model, name: string, size: Vector3, cf: CFrame, color: Color3, material: Enum.Material?, shape: Enum.PartType?): Part
 	local p = Instance.new("Part")

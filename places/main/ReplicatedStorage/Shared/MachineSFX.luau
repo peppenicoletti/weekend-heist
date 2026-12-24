@@ -10,6 +10,7 @@
 
 local SoundService = game:GetService("SoundService")
 local TweenService = game:GetService("TweenService")
+local Feedback = require(script.Parent:WaitForChild("Feedback")) -- random pitch 0.92-1.08 (Agent A, 2026-11-21)
 
 export type Def = {
 	id: string,
@@ -34,9 +35,24 @@ MachineSFX.Defs = {
 	BurnStart = { id = "rbxassetid://9119218550", source = PSE .. "Slot Machine 15 (SFX)", offset = 0.3, volume = 0.5, stopAfter = 2.3 },
 	-- burn machine: one batch finished (short ping)
 	BurnComplete = { id = "rbxassetid://9119220620", source = PSE .. "Slot Machine 19 (SFX)", offset = 0.1, volume = 0.55 },
-	-- burn machine: queue emptied (jackpot pings/music), cut to the 2.6 s clip
-	BurnJackpot = { id = "rbxassetid://9119221465", source = PSE .. "Slot Machine 8 (SFX)", offset = 0.2, volume = 0.5, stopAfter = 2.7 },
+	-- burn machine: queue emptied, a big burn. (A, 2026-12-07, record A-2026-12-07-gambling-review: was Slot Machine 8,
+	-- a casino jackpot jingle) a fire whoosh instead
+	BurnJackpot = { id = "rbxassetid://9114428742", source = PSE .. "Fireball Burning Whoosh By 1 (SFX)", offset = 0, volume = 0.5, stopAfter = 2.2 },
+	-- (A, 2026-11-29 sound pass) upgrade milestone layer (levels 5, 10, 15): Slot Machine 11, ding at 0.65 s
+	UpgradeMilestone = { id = "rbxassetid://9119222499", source = PSE .. "Slot Machine 11 (SFX)", offset = 0.62, volume = 1.0 },
+	-- (A, 2026-11-29 sound pass) the extra layer, only for the biggest burns. (A, 2026-12-07, gambling review: was Slot
+	-- Machine 2, casino ascending scales) coins pouring instead
+	BurnJackpotSting = { id = "rbxassetid://9113849583", source = PSE .. "Coin Throws 2 (SFX)", offset = 0, volume = 0.6, stopAfter = 2.0 },
 } :: { [string]: Def }
+
+-- (A, 2026-11-29 sound pass) end-of-burn finish by size (items in the machine at most, or the Completes of the burn):
+-- small < BIG_FROM items, big < JACKPOT_FROM, jackpot from there (about a full vault of bundles)
+local BIG_FROM, JACKPOT_FROM = 4, 12
+MachineSFX.Tiers = {
+	Small = { { t = 0, def = "BurnComplete", speed = 1.12 } },
+	Big = { { t = 0, def = "BurnJackpot", stopAfter = 1.4 } },
+	Jackpot = { { t = 0, def = "BurnJackpot" }, { t = 0.12, def = "BurnJackpotSting" } },
+} :: { [string]: { any } }
 
 -- clip -> { { t = seconds after the clip starts, def = name } }
 MachineSFX.Timelines = {
@@ -56,7 +72,7 @@ local CULL = 100 -- studs from the camera: nothing starts beyond (it would be in
 local FADE = 0.2
 
 export type Controller = {
-	Play: (event: string) -> (),
+	Play: (event: string, level: number?) -> (), -- (A, 2026-11-29 sound pass) level: upgrade count, for the Upgrade win ladder
 	Destroy: () -> (),
 }
 
@@ -92,7 +108,7 @@ function MachineSFX.new(anchor: BasePart, timeline: { [string]: { any } }): Cont
 		return s
 	end
 
-	local function start(name: string, stopAfter: number?)
+	local function start(name: string, stopAfter: number?, speed: number?)
 		local def = MachineSFX.Defs[name]
 		local s = soundFor(name)
 		if not (def and s) then
@@ -103,6 +119,7 @@ function MachineSFX.new(anchor: BasePart, timeline: { [string]: { any } }): Cont
 			f:Cancel()
 		end
 		s.Volume = def.volume
+		s.PlaybackSpeed = Feedback.pitch() * (speed or 1) -- (Agent A, 2026-11-21: a fresh pitch 0.92-1.08 on every play)
 		s.TimePosition = def.offset
 		s:Play()
 		local token = (tokens[name] or 0) + 1
@@ -125,25 +142,91 @@ function MachineSFX.new(anchor: BasePart, timeline: { [string]: { any } }): Cont
 		end
 	end
 
+	-- (A, 2026-11-29 sound pass) burn tiers: Complete climbs a semitone per consecutive batch (cap +5, reset after the burn
+	-- or 4 s idle); the finish is tiered by size. Size = the most items the machine held in this burn (Model attribute
+	-- ItemsLeft, MachineSystem) or, if larger, the Completes counted. A diamond is not known client-side.
+	local isBurn = timeline == MachineSFX.Timelines.Burn
+	local model = anchor:FindFirstAncestorOfClass("Model")
+	local completes, lastComplete, peakItems = 0, -math.huge, 0
+	local itemsConn: RBXScriptConnection? = nil
+	if isBurn and model then
+		itemsConn = model:GetAttributeChangedSignal("ItemsLeft"):Connect(function()
+			local n = model:GetAttribute("ItemsLeft")
+			if typeof(n) == "number" and n > peakItems then
+				peakItems = n
+			end
+		end)
+	end
+	local function resetBurn()
+		completes, lastComplete, peakItems = 0, -math.huge, 0
+	end
+
 	local self = {} :: Controller
-	function self.Play(event: string)
+	function self.Play(event: string, level: number?)
 		local steps = timeline[event]
 		if not steps or not alive then
 			return
 		end
 		local cam = workspace.CurrentCamera
-		if cam and (cam.CFrame.Position - anchor.Position).Magnitude > CULL then
+		local dist = if cam then (cam.CFrame.Position - anchor.Position).Magnitude else 0
+		if dist > CULL then
+			if isBurn and event == "Jackpot" then
+				resetBurn()
+			end
 			return
+		end
+		if event == "Upgrade" and level and not isBurn then
+			-- (A, 2026-11-29 sound pass) the win climbs with the level (cap 12); milestones add a ding layer
+			local ladder = {}
+			for _, step in steps do
+				local copy = table.clone(step)
+				if copy.def == "UpgradeWin" then
+					copy.speed = 0.9 + 0.025 * math.min(level, 12)
+				end
+				table.insert(ladder, copy)
+			end
+			if level == 5 or level == 10 or level == 15 then
+				table.insert(ladder, { t = 1.8, def = "UpgradeMilestone" })
+			end
+			steps = ladder
+		end
+		if isBurn then
+			local now = os.clock()
+			if event == "Start" then
+				resetBurn()
+				local n = model and model:GetAttribute("ItemsLeft")
+				peakItems = if typeof(n) == "number" then n else 0
+			elseif event == "Complete" then
+				if now - lastComplete > 4 then
+					completes = 0
+				end
+				lastComplete = now
+				steps = { { t = 0, def = "BurnComplete", speed = 2 ^ (math.min(completes, 5) / 12) } }
+				completes += 1
+			elseif event == "Jackpot" then
+				local size = math.max(peakItems, completes + 1)
+				local tier = if size >= JACKPOT_FROM then "Jackpot" elseif size >= BIG_FROM then "Big" else "Small"
+				steps = MachineSFX.Tiers[tier]
+				if dist < 45 then -- the 2D extras only when you are at the machine
+					if tier == "Small" then
+						Feedback.play("Ching")
+					elseif tier == "Jackpot" then
+						Feedback.play("Cascade")
+						Feedback.duck(0.5, 2.5)
+					end
+				end
+				resetBurn()
+			end
 		end
 		generation += 1 -- a new event replaces the pending steps of the previous one
 		local gen = generation
 		for _, step in steps do
 			if step.t <= 0 then
-				start(step.def, step.stopAfter)
+				start(step.def, step.stopAfter, step.speed)
 			else
 				task.delay(step.t, function()
 					if alive and gen == generation then
-						start(step.def, step.stopAfter)
+						start(step.def, step.stopAfter, step.speed)
 					end
 				end)
 			end
@@ -151,6 +234,9 @@ function MachineSFX.new(anchor: BasePart, timeline: { [string]: { any } }): Cont
 	end
 	function self.Destroy()
 		alive = false
+		if itemsConn then
+			itemsConn:Disconnect()
+		end
 		for _, s in sounds do
 			s:Destroy()
 		end
